@@ -107,6 +107,9 @@ Extensions:
 | `accio_request_fallback` | OpenCode | Authorize OpenCode fallback only after a rejected/failed delivery, remediation attempts and evidence. |
 | `accio_record_fallback_result` | OpenCode | Record the authorized fallback result and hand it back to Accio; task status is unchanged. |
 | `accio_record_lesson` | OpenCode | After a rejected review, append a constraint and regression check to `governance/`. |
+| `accio_automation_plan` | OpenCode | Analyze a user/pattern and return the stability gate, evidence and proposed automation plan. |
+| `accio_create_recurring_automation` | OpenCode | After the gate passes, create the Accio scheduled task, heartbeat, skill and plugin; idempotent and audited. |
+| `accio_list_automation_creations` | Any | Audit records for recurring automation creation attempts. |
 | `accio_resolve_expert` | OpenCode / Codex | Rank installed Accio experts and return exact `expert_id`s; ambiguous results require a user choice. |
 | `accio_route_task` | OpenCode / Codex | Decide single expert vs existing team vs new team; returns explicit IDs and rationale. |
 | `accio_list_tasks` | Any | Filtered task list for dashboards and follow-up chains. |
@@ -119,6 +122,11 @@ Delivery policies and the recovery loop are documented in
 `text` / `images` / `video_frames` (frames + metadata, never raw video), structured
 rejection with remediation, gated OpenCode fallback, and governance lessons under
 `governance/`.
+
+Stable recurring patterns are handled by
+[docs/AUTOMATION.md](docs/AUTOMATION.md): the last three reviews must be approved with no
+fallback, open remediation or repeated errors before Accio creates a scheduled task,
+`hearbeat`, skill and plugin.
 
 ## Requirements
 
@@ -135,7 +143,7 @@ git clone https://github.com/Moonlit-Pages/accio-work-mcp-bridge.git
 cd accio-work-mcp-bridge
 
 node src/cli.js doctor      # Node version, DB integrity, queue health
-npm test                    # 35 tests: queue + dispatcher + experts + teams + recovery + delivery
+npm test                    # 42 tests: queue + dispatcher + experts + teams + recovery + delivery + automation
 npm run demo                # full submit -> claim -> progress -> result -> review
 node src/cli.js config      # absolute-path config snippets for this machine
 node src/cli.js experts sync # snapshot installed Accio experts (run in the target space)
@@ -196,7 +204,7 @@ See [docs/OPENCODE_SETUP.md](docs/OPENCODE_SETUP.md) for workflow guidance and a
    ACCIO_BRIDGE_HOME=C:\Users\you\.accio-work-bridge
    ```
 
-6. Save and run the built-in connection test. It should report **17 tools**.
+6. Save and run the built-in connection test. It should report **20 tools**.
 
 **Option B — local gateway script (best effort):**
 

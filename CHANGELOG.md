@@ -23,6 +23,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `governance/lessons.jsonl`, `governance/CONSTRAINTS.md` and `governance/REGRESSION.md`.
 - End-to-end delivery/review/fallback/governance tests, including ffmpeg frame extraction
   when ffmpeg is available.
+- Stable recurring automation gate: `accio_automation_plan`,
+  `accio_create_recurring_automation` and `accio_list_automation_creations`. Creation
+  requires the last 3 approved reviews, no fallback, no open remediation and no repeated
+  errors; it is idempotent per user/pattern.
+- Accio automation adapter: scheduled task/heartbeat through the local gateway, with an
+  HTTP adapter (`ACCIO_BRIDGE_AUTOMATION_ADAPTER_URL`) for scheduled task, heartbeat, skill
+  and plugin creation and audited failure reporting.
 
 ## [1.2.1] - 2026-12-13
 

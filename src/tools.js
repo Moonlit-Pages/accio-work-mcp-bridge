@@ -18,6 +18,14 @@ import { dispatchTask } from './dispatch.js';
 import { normalizeDelivery, validateDelivery } from './delivery.js';
 import { recordLesson } from './governance.js';
 import {
+  analyzePattern,
+  collectPatternTasks,
+  discoverPatterns,
+  requirePatternKey,
+  requireUserId
+} from './recurring.js';
+import { createAutomationAdapter } from './automation-adapter.js';
+import {
   findExpert,
   loadExpertRegistry,
   publicExpert,
@@ -155,8 +163,62 @@ function publicSummary(extra = {}) {
   };
 }
 
+function defaultSchedule() {
+  return { kind: 'cron', expr: '0 9 * * *', tz: 'Asia/Shanghai' };
+}
+
+function normalizeSchedule(input) {
+  if (input === undefined || input === null) return defaultSchedule();
+  if (typeof input !== 'object' || Array.isArray(input)) {
+    fail('INVALID_ARGUMENT', 'schedule must be an object');
+  }
+  const kind = input.kind ?? 'cron';
+  if (kind === 'at') {
+    const atMs = Number(input.atMs ?? input.at_ms);
+    if (!Number.isFinite(atMs) || atMs <= Date.now()) {
+      fail('INVALID_ARGUMENT', 'schedule.atMs must be a future epoch millisecond value');
+    }
+    return { kind: 'at', atMs };
+  }
+  if (kind === 'every') {
+    const everyMs = Number(input.everyMs ?? input.every_ms);
+    if (!Number.isFinite(everyMs) || everyMs < 60_000) {
+      fail('INVALID_ARGUMENT', 'schedule.everyMs must be at least 60000');
+    }
+    return { kind: 'every', everyMs };
+  }
+  if (kind === 'cron') {
+    const expr = readOptionalString(input, 'expr', 200);
+    if (!expr || expr.trim() === '') fail('INVALID_ARGUMENT', 'schedule.expr is required for cron');
+    return {
+      kind: 'cron',
+      expr: expr.trim(),
+      ...(readOptionalString(input, 'tz', 100)
+        ? { tz: readOptionalString(input, 'tz', 100) }
+        : {})
+    };
+  }
+  fail('INVALID_ARGUMENT', 'schedule.kind must be at, every or cron');
+}
+
+function scheduleIsRecurring(schedule) {
+  return schedule.kind === 'every' || schedule.kind === 'cron';
+}
+
+function normalizeNamedRequest(value) {
+  if (value === undefined || value === null) return null;
+  if (typeof value === 'string' && value.trim() !== '') return { name: value.trim() };
+  if (typeof value === 'object' && !Array.isArray(value)) return value;
+  fail('INVALID_ARGUMENT', 'skill/plugin must be a string or object');
+}
+
+function defaultAutomationPrompt(userId, patternKey) {
+  return `Recurring Accio task pattern "${patternKey}" for user "${userId}". Claim the next pending bridge task with metadata.pattern_key="${patternKey}" and metadata.user_id="${userId}", then execute it with the established workflow. Report progress and submit evidence. Do not create or review tasks.`;
+}
+
 export function buildTools(store) {
   const tools = [];
+  const automationAdapter = createAutomationAdapter(process.env);
 
   // ---------------------------------------------------------------------------
   // Orchestrator tools (OpenCode / Codex)
@@ -1101,6 +1163,418 @@ export function buildTools(store) {
         });
       }
       return publicSummary({ task_id: taskId, ...lesson });
+    }
+  });
+
+  tools.push({
+    name: 'accio_automation_plan',
+    title: 'Plan recurring automation',
+    description:
+      'Analyze existing tasks/reviews/events for a user and task pattern. Returns the stability gate, blockers, evidence and the proposed scheduled task/heartbeat/skill/plugin plan. Read-only; never creates anything.',
+    annotations: {
+      title: 'Plan recurring automation',
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false
+    },
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        user_id: { type: 'string' },
+        pattern_key: { type: 'string' },
+        schedule: {
+          type: 'object',
+          description: 'Optional proposed schedule; defaults to a daily 09:00 cron.'
+        },
+        limit: { type: 'integer', minimum: 1, maximum: 200, default: 200 }
+      }
+    },
+    handler(args) {
+      const input = asArgs(args);
+      const userId = readOptionalString(input, 'user_id');
+      const patternKey = readOptionalString(input, 'pattern_key');
+      const limit = readInteger(input, 'limit', { min: 1, max: 200, default: 200 });
+      const schedule = normalizeSchedule(input.schedule);
+
+      const planFor = (analysis) => ({
+        schedule,
+        heartbeat: {
+          applicable: scheduleIsRecurring(schedule),
+          mode: 'auto',
+          default_schedule: { kind: 'every', everyMs: 5 * 60 * 1000 }
+        },
+        skill: analysis.evidence.latest_skill,
+        plugin: analysis.evidence.latest_plugin,
+        prompt: defaultAutomationPrompt(analysis.user_id, analysis.pattern_key)
+      });
+
+      if (userId && patternKey) {
+        const tasks = collectPatternTasks(store, { userId, patternKey, limit });
+        const analysis = analyzePattern({ tasks, userId, patternKey });
+        return publicSummary({
+          ...analysis,
+          automation_plan: planFor(analysis),
+          options: {
+            schedule,
+            heartbeat: ['auto', 'required', 'disabled']
+          }
+        });
+      }
+
+      const candidates = discoverPatterns(store, { limit })
+        .filter((analysis) => !userId || analysis.user_id === userId)
+        .filter((analysis) => !patternKey || analysis.pattern_key === patternKey)
+        .slice(0, 20)
+        .map((analysis) => ({
+          ...analysis,
+          automation_plan: planFor(analysis)
+        }));
+      return publicSummary({ candidates, schedule });
+    }
+  });
+
+  tools.push({
+    name: 'accio_create_recurring_automation',
+    title: 'Create recurring Accio automation',
+    description:
+      'After the stability gate passes (last 3 reviews approved, no fallback, no open remediation, no repeated errors), ask Accio to create the scheduled task, heartbeat (only when recurring), skill and plugin. Idempotent per user+pattern; failures are recorded, never reported as success.',
+    annotations: {
+      title: 'Create recurring Accio automation',
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: true
+    },
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        user_id: { type: 'string' },
+        pattern_key: { type: 'string' },
+        schedule: {
+          type: 'object',
+          description: 'at / every / cron schedule passed to the Accio scheduled task.'
+        },
+        heartbeat: { type: 'string', enum: ['auto', 'required', 'disabled'], default: 'auto' },
+        hearbeat: {
+          type: 'string',
+          enum: ['auto', 'required', 'disabled'],
+          description: 'Alias preserving the user term `hearbeat`; same as heartbeat.'
+        },
+        heartbeat_schedule: {
+          type: 'object',
+          description: 'Optional heartbeat schedule; defaults to every 5 minutes.'
+        },
+        skill: {
+          description: 'Skill request (string or object). Defaults to the latest task required_skill.',
+          anyOf: [{ type: 'string' }, { type: 'object' }]
+        },
+        plugin: {
+          description: 'Plugin request (string or object). Defaults to the latest task plugin metadata.',
+          anyOf: [{ type: 'string' }, { type: 'object' }]
+        },
+        name: { type: 'string' },
+        prompt: { type: 'string' },
+        agent_id: { type: 'string' },
+        actor: { type: 'string', default: 'opencode' }
+      },
+      required: ['user_id', 'pattern_key']
+    },
+    async handler(args) {
+      const input = asArgs(args);
+      const userId = requireUserId(readOptionalString(input, 'user_id'));
+      const patternKey = requirePatternKey(readOptionalString(input, 'pattern_key'));
+      const actor = readOptionalString(input, 'actor') ?? 'opencode';
+
+      const existing = store.getAutomationCreation(userId, patternKey);
+      const existingResponse = (record) => {
+        if (record.status === 'failed' || record.status === 'partial') {
+          fail(
+            'AUTOMATION_CREATION_EXISTS_FAILED',
+            `Existing automation creation is ${record.status}; it is not reported as success.`,
+            { record, reason: 'automation_creation_exists' }
+          );
+        }
+        return publicSummary({
+          created: false,
+          idempotent: true,
+          record,
+          reason: 'automation_creation_exists'
+        });
+      };
+      if (existing) return existingResponse(existing);
+
+      const tasks = collectPatternTasks(store, { userId, patternKey });
+      const analysis = analyzePattern({ tasks, userId, patternKey });
+      if (!analysis.eligible) {
+        fail('AUTOMATION_NOT_ELIGIBLE', 'The task pattern has not met the stability gate', {
+          user_id: userId,
+          pattern_key: patternKey,
+          blockers: analysis.blockers,
+          evidence: analysis.evidence
+        });
+      }
+
+      const schedule = normalizeSchedule(input.schedule);
+      const heartbeatMode =
+        readOptionalString(input, 'heartbeat') ??
+        readOptionalString(input, 'hearbeat') ??
+        'auto';
+      if (!['auto', 'required', 'disabled'].includes(heartbeatMode)) {
+        fail('INVALID_ARGUMENT', 'heartbeat must be auto, required or disabled');
+      }
+      const heartbeatApplicable = scheduleIsRecurring(schedule);
+      const heartbeatSchedule =
+        input.heartbeat_schedule === undefined
+          ? { kind: 'every', everyMs: 5 * 60 * 1000 }
+          : normalizeSchedule(input.heartbeat_schedule);
+      const skill =
+        normalizeNamedRequest(input.skill) ??
+        (analysis.evidence.latest_skill
+          ? { name: analysis.evidence.latest_skill }
+          : null);
+      const plugin =
+        normalizeNamedRequest(input.plugin) ??
+        (analysis.evidence.latest_plugin
+          ? { name: analysis.evidence.latest_plugin }
+          : null);
+      const name = readOptionalString(input, 'name') ?? `Accio recurring ${patternKey}`;
+      const prompt =
+        readOptionalString(input, 'prompt') ??
+        defaultAutomationPrompt(userId, patternKey);
+      const agentId = readOptionalString(input, 'agent_id') ?? null;
+      const request = {
+        name,
+        schedule,
+        heartbeat: {
+          mode: heartbeatMode,
+          applicable: heartbeatApplicable,
+          schedule: heartbeatSchedule,
+          user_term: 'hearbeat'
+        },
+        skill,
+        plugin,
+        prompt,
+        agent_id: agentId
+      };
+
+      const created = store.createAutomationCreation({
+        user_id: userId,
+        pattern_key: patternKey,
+        status: 'pending',
+        request,
+        evidence: {
+          rule: analysis.evidence.rule,
+          last_reviews: analysis.evidence.last_reviews,
+          latest_task_id: analysis.evidence.latest_task_id
+        },
+        items: [],
+        actor,
+        idempotency_key: `${userId}:${patternKey}`
+      });
+      if (!created.created) {
+        return existingResponse(created.record);
+      }
+
+      const items = [];
+      const attempt = async (kind, required, call, requestSummary) => {
+        let result;
+        try {
+          result = await call();
+        } catch (error) {
+          result = {
+            ok: false,
+            code: 'ADAPTER_EXCEPTION',
+            error: String(error?.message ?? error)
+          };
+        }
+        items.push({
+          kind,
+          required,
+          status: result.ok ? 'created' : 'failed',
+          external_id: result.id ?? null,
+          code: result.code ?? null,
+          error: result.ok ? null : result.error ?? 'creation failed',
+          request: requestSummary
+        });
+        return result;
+      };
+
+      await attempt(
+        'scheduled_task',
+        true,
+        () =>
+          automationAdapter.createScheduledTask({
+            name,
+            schedule,
+            prompt,
+            agent_id: agentId
+          }),
+        { name, schedule, prompt, agent_id: agentId }
+      );
+
+      if (heartbeatApplicable && heartbeatMode !== 'disabled') {
+        await attempt(
+          'heartbeat',
+          heartbeatMode === 'required',
+          () =>
+            automationAdapter.createHeartbeat({
+              name: `${name} heartbeat`,
+              schedule: heartbeatSchedule,
+              prompt,
+              agent_id: agentId
+            }),
+          { name: `${name} heartbeat`, schedule: heartbeatSchedule, agent_id: agentId }
+        );
+      } else {
+        items.push({
+          kind: 'heartbeat',
+          required: false,
+          status: 'skipped',
+          reason: heartbeatMode === 'disabled' ? 'disabled' : 'schedule_not_recurring'
+        });
+      }
+
+      if (skill) {
+        await attempt(
+          'skill',
+          true,
+          () =>
+            automationAdapter.createSkill({
+              name: skill.name ?? skill.id ?? 'skill',
+              skill,
+              user_id: userId,
+              pattern_key: patternKey,
+              evidence: analysis.last_reviews
+            }),
+          { skill, user_id: userId, pattern_key: patternKey }
+        );
+      } else {
+        items.push({
+          kind: 'skill',
+          required: false,
+          status: 'skipped',
+          reason: 'no_skill_requested'
+        });
+      }
+
+      if (plugin) {
+        await attempt(
+          'plugin',
+          true,
+          () =>
+            automationAdapter.createPlugin({
+              name: plugin.name ?? plugin.id ?? 'plugin',
+              plugin,
+              user_id: userId,
+              pattern_key: patternKey,
+              evidence: analysis.last_reviews
+            }),
+          { plugin, user_id: userId, pattern_key: patternKey }
+        );
+      } else {
+        items.push({
+          kind: 'plugin',
+          required: false,
+          status: 'skipped',
+          reason: 'no_plugin_requested'
+        });
+      }
+
+      const createdItems = items.filter((item) => item.status === 'created');
+      const failedItems = items.filter((item) => item.status === 'failed');
+      const status =
+        failedItems.length === 0 ? 'created' : createdItems.length > 0 ? 'partial' : 'failed';
+      const error =
+        failedItems.length === 0
+          ? null
+          : failedItems
+              .map((item) => `${item.kind}: ${item.code ?? 'ERROR'} ${item.error ?? ''}`.trim())
+              .join('; ');
+      const record = store.updateAutomationCreation(created.record.id, {
+        status,
+        items,
+        error
+      });
+
+      if (analysis.evidence.latest_task_id) {
+        store.appendEvent(
+          analysis.evidence.latest_task_id,
+          status === 'created'
+            ? 'automation_created'
+            : status === 'partial'
+              ? 'automation_partial'
+              : 'automation_failed',
+          actor,
+          `Recurring automation ${status}`,
+          {
+            automation_id: record.id,
+            user_id: userId,
+            pattern_key: patternKey,
+            status,
+            items,
+            error
+          }
+        );
+      }
+
+      if (status !== 'created') {
+        fail(
+          status === 'partial'
+            ? 'AUTOMATION_CREATION_PARTIAL'
+            : 'AUTOMATION_CREATION_FAILED',
+          status === 'partial'
+            ? 'Some Accio automation resources were created, but at least one failed.'
+            : 'Accio automation creation failed. Nothing is reported as successfully created.',
+          { record, items, errors: failedItems }
+        );
+      }
+
+      return publicSummary({
+        created: true,
+        idempotent: false,
+        record,
+        items
+      });
+    }
+  });
+
+  tools.push({
+    name: 'accio_list_automation_creations',
+    title: 'List automation creation records',
+    description:
+      'Read the audit records for recurring automation creation attempts, including evidence, item-level results and errors.',
+    annotations: {
+      title: 'List automation creation records',
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false
+    },
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        user_id: { type: 'string' },
+        pattern_key: { type: 'string' },
+        status: { type: 'string' },
+        limit: { type: 'integer', minimum: 1, maximum: 200, default: 20 },
+        offset: { type: 'integer', minimum: 0, default: 0 }
+      }
+    },
+    handler(args) {
+      const input = asArgs(args);
+      return publicSummary(
+        store.listAutomationCreations({
+          user_id: readOptionalString(input, 'user_id'),
+          pattern_key: readOptionalString(input, 'pattern_key'),
+          status: readOptionalString(input, 'status'),
+          limit: readInteger(input, 'limit', { min: 1, max: 200, default: 20 }),
+          offset: readInteger(input, 'offset', { min: 0, default: 0 })
+        })
+      );
     }
   });
 

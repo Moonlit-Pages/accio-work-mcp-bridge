@@ -16,7 +16,7 @@ The server implements MCP over stdio using newline-delimited JSON-RPC 2.0. It is
 | `initialize` | Returns protocol version, capabilities, server info and usage instructions. |
 | `notifications/initialized` | No response. |
 | `ping` | Returns `{}`. |
-| `tools/list` | Returns all 17 tools with JSON Schemas. |
+| `tools/list` | Returns all 20 tools with JSON Schemas. |
 | `tools/call` | Executes a tool. Business failures are returned as `isError: true` with a JSON text payload. |
 | `resources/list` | Empty list. |
 | `resources/templates/list` | Empty list. |
@@ -64,6 +64,11 @@ Business errors are normal MCP tool results:
 | `FALLBACK_ALREADY_REQUESTED` | Fallback was already authorized/completed. |
 | `FALLBACK_ALREADY_COMPLETED` | A different fallback result is already recorded. |
 | `GOVERNANCE_LESSON_NOT_ALLOWED` | Lesson recorded without a rejected review with issues/remediation. |
+| `AUTOMATION_NOT_ELIGIBLE` | Recurring automation gate failed; no creation attempted. |
+| `AUTOMATION_CREATION_FAILED` | All required Accio resources failed. |
+| `AUTOMATION_CREATION_PARTIAL` | Some resources were created and at least one failed. |
+| `AUTOMATION_CREATION_EXISTS_FAILED` | Existing creation record is failed/partial; not reported as success. |
+| `AUTOMATION_NOT_FOUND` | Unknown automation creation id. |
 | `REVIEW_NOT_ALLOWED` | Review on a task that is not `submitted`. |
 | `SELF_REVIEW_FORBIDDEN` | Reviewer equals the claiming worker. |
 | `BRIDGE_BUSY` | SQLite still busy after the timeout; retry. |
@@ -229,6 +234,32 @@ Allowed only after a rejected review with issues and remediation. Appends a less
 `governance/REGRESSION.md`, and a `governance_lesson` event on the task. The lesson links the
 task id and rejected-review event id and is idempotent for the same review.
 
+### `accio_automation_plan`
+
+Optional: `user_id`, `pattern_key`, `schedule`, `limit` (1–200, default 200).
+
+Read-only stability analysis. With `user_id` + `pattern_key`, returns `eligible`,
+`blockers`, last-review evidence and an automation plan. Without them, returns candidate
+patterns grouped by user/pattern. Never creates anything.
+
+### `accio_create_recurring_automation`
+
+Required: `user_id`, `pattern_key`. Optional: `schedule`, `heartbeat` (`auto` | `required`
+| `disabled`; alias `hearbeat`), `heartbeat_schedule`, `skill`, `plugin`, `name`, `prompt`,
+`agent_id`, `actor`.
+
+Requires the stability gate: last 3 reviews approved, no fallback, no open remediation, no
+repeated errors. Creates the Accio scheduled task, `heartbeat` only for recurring schedules,
+and skill/plugin when requested or discovered. One record per `(user_id, pattern_key)`;
+repeat calls return the existing record. Failures are recorded and returned as errors, never
+as success.
+
+### `accio_list_automation_creations`
+
+Optional: `user_id`, `pattern_key`, `status`, `limit` (1–200), `offset`.
+
+Returns creation audit records, including request/evidence/items and errors.
+
 ### `accio_list_tasks`
 
 Optional: `status` (string or array), `worker`, `parent_id`, `limit` (1–200, default 20), `offset`.
@@ -241,7 +272,7 @@ Returns version, absolute database path, file size, counts, process id, Node ver
 
 ## Event types
 
-`created`, `claimed`, `progress`, `submitted`, `approved`, `rejected`, `failed`, `retry_scheduled`, `cancelled`, `lease_expired`, `late_result`, `fallback_authorized`, `fallback_completed`, `governance_lesson`.
+`created`, `claimed`, `progress`, `submitted`, `approved`, `rejected`, `failed`, `retry_scheduled`, `cancelled`, `lease_expired`, `late_result`, `fallback_authorized`, `fallback_completed`, `governance_lesson`, `automation_created`, `automation_partial`, `automation_failed`.
 
 Events are returned oldest first and include `id`, `task_id`, `type`, `actor`, `message`, `data` and `at`.
 
@@ -308,9 +339,9 @@ CREATE TABLE events (
 CREATE INDEX idx_events_task ON events(task_id, id);
 ```
 
-Additional columns track delivery (`delivery_kind`, `delivery_policy`, `delivery_metadata`, `late_delivery_metadata`), structured review (`review_issues`, `review_evidence`, `review_remediation`, `review_quality`) and the fallback gate (`fallback_status`, `fallback_id`, reason/attempts/evidence, result and completion evidence). See `src/db.js` for the full DDL.
+Additional columns track delivery (`delivery_kind`, `delivery_policy`, `delivery_metadata`, `late_delivery_metadata`), structured review (`review_issues`, `review_evidence`, `review_remediation`, `review_quality`) and the fallback gate (`fallback_status`, `fallback_id`, reason/attempts/evidence, result and completion evidence). Schema version 4 also adds `automation_creations` for recurring automation audit records. See `src/db.js` for the full DDL.
 
-Schema version is stored in `PRAGMA user_version` (currently `3`).
+Schema version is stored in `PRAGMA user_version` (currently `4`).
 
 ## Environment variables
 
@@ -322,6 +353,10 @@ Schema version is stored in `PRAGMA user_version` (currently `3`).
 | `ACCIO_BRIDGE_MAX_RESULT_BYTES` | `8388608` | Result/brief payload limit. |
 | `ACCIO_BRIDGE_ALLOW_SELF_REVIEW` | unset | `1` disables the self-review guard. |
 | `ACCIO_BRIDGE_GOVERNANCE_DIR` | `<repo>/governance` | Directory for lessons/constraints/regression checks. |
+| `ACCIO_BRIDGE_AUTOMATION_ADAPTER_URL` | unset | HTTP adapter for scheduled task/heartbeat/skill/plugin creation. |
+| `ACCIO_BRIDGE_AUTOMATION_ADAPTER_TOKEN` | unset | Optional bearer token for the adapter. |
+| `ACCIO_BRIDGE_AUTOMATION_ADAPTER_TIMEOUT_MS` | `30000` | Adapter timeout. |
+| `ACCIO_BRIDGE_AUTOMATION_AGENT_ID` | unset | Default gateway agent for scheduled task/heartbeat. |
 | `ACCIO_BRIDGE_DISPATCH_MODE` | `off` | `session`, `gateway` or `webhook` to wake an Accio automation after submit. |
 | `ACCIO_BRIDGE_AUTOMATION_ID` | unset | Accio automation id for gateway dispatch. |
 | `ACCIO_GATEWAY_URL` | auto-discovered | Local Gateway URL override. |

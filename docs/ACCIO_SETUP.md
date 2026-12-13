@@ -32,7 +32,7 @@ Menu labels vary slightly between Accio versions; look for **MCP**, **Connectors
      ACCIO_BRIDGE_HOME=C:\Users\you\.accio-work-bridge
      ```
 4. Save and run **Test connection**.
-5. Expect **17 tools** and a connected status.
+5. Expect **20 tools** and a connected status.
 
 If your Accio version has only a single “command” field, enter:
 
@@ -55,7 +55,7 @@ Expected output ends with:
 ```json
 {
   "connected": true,
-  "toolCount": 17
+  "toolCount": 20
 }
 ```
 

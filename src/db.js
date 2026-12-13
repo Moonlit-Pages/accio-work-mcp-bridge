@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 
 import {
@@ -16,7 +16,7 @@ import {
 } from './config.js';
 import { BridgeError, fail, isSqliteBusy } from './errors.js';
 
-const SCHEMA_VERSION = 3;
+const SCHEMA_VERSION = 4;
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS tasks (
@@ -99,6 +99,26 @@ CREATE TABLE IF NOT EXISTS events (
 );
 
 CREATE INDEX IF NOT EXISTS idx_events_task ON events(task_id, id);
+
+CREATE TABLE IF NOT EXISTS automation_creations (
+  id              TEXT PRIMARY KEY,
+  user_id         TEXT NOT NULL,
+  pattern_key     TEXT NOT NULL,
+  status          TEXT NOT NULL,
+  request_json    TEXT,
+  evidence_json   TEXT,
+  items_json      TEXT,
+  error           TEXT,
+  actor           TEXT,
+  idempotency_key TEXT,
+  created_at      INTEGER NOT NULL,
+  updated_at      INTEGER NOT NULL
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_automation_pattern
+  ON automation_creations(user_id, pattern_key);
+CREATE INDEX IF NOT EXISTS idx_automation_status
+  ON automation_creations(status);
 `;
 
 function parseJson(value, fallback) {
@@ -259,6 +279,24 @@ function eventRow(row) {
     message: row.message ?? null,
     data: parseJson(row.data, null),
     at: toIso(row.created_at)
+  };
+}
+
+function publicAutomationCreation(row) {
+  if (!row) return null;
+  return {
+    id: row.id,
+    user_id: row.user_id,
+    pattern_key: row.pattern_key,
+    status: row.status,
+    request: parseJson(row.request_json, null),
+    evidence: parseJson(row.evidence_json, null),
+    items: parseJson(row.items_json, []),
+    error: row.error ?? null,
+    actor: row.actor ?? null,
+    idempotency_key: row.idempotency_key ?? null,
+    created_at: toIso(row.created_at),
+    updated_at: toIso(row.updated_at)
   };
 }
 
@@ -1176,6 +1214,111 @@ export class BridgeStore {
     });
   }
 
+  getAutomationCreation(userId, patternKey) {
+    const row = this.db
+      .prepare('SELECT * FROM automation_creations WHERE user_id = ? AND pattern_key = ?')
+      .get(String(userId), String(patternKey));
+    return publicAutomationCreation(row);
+  }
+
+  listAutomationCreations(input = {}) {
+    const limit = Math.min(200, Math.max(1, Math.trunc(input.limit ?? 20)));
+    const offset = Math.max(0, Math.trunc(input.offset ?? 0));
+    const clauses = [];
+    const params = [];
+    if (input.user_id) {
+      clauses.push('user_id = ?');
+      params.push(String(input.user_id));
+    }
+    if (input.pattern_key) {
+      clauses.push('pattern_key = ?');
+      params.push(String(input.pattern_key));
+    }
+    if (input.status) {
+      clauses.push('status = ?');
+      params.push(String(input.status));
+    }
+    const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
+    const total = Number(
+      this.db.prepare(`SELECT COUNT(*) AS c FROM automation_creations ${where}`).get(...params)?.c ?? 0
+    );
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM automation_creations ${where}
+         ORDER BY created_at DESC LIMIT ? OFFSET ?`
+      )
+      .all(...params, limit, offset);
+    return {
+      total,
+      count: rows.length,
+      limit,
+      offset,
+      creations: rows.map(publicAutomationCreation)
+    };
+  }
+
+  createAutomationCreation(input) {
+    const now = nowMs();
+    return this.transaction(() => {
+      const existing = this.db
+        .prepare('SELECT * FROM automation_creations WHERE user_id = ? AND pattern_key = ?')
+        .get(String(input.user_id), String(input.pattern_key));
+      if (existing) {
+        return { record: publicAutomationCreation(existing), created: false };
+      }
+      const id = input.id ?? `auto_${randomUUID()}`;
+      this.db
+        .prepare(
+          `INSERT OR IGNORE INTO automation_creations (
+             id, user_id, pattern_key, status, request_json, evidence_json,
+             items_json, error, actor, idempotency_key, created_at, updated_at
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        )
+        .run(
+          id,
+          String(input.user_id),
+          String(input.pattern_key),
+          input.status ?? 'pending',
+          JSON.stringify(input.request ?? null),
+          JSON.stringify(input.evidence ?? null),
+          JSON.stringify(input.items ?? []),
+          input.error ?? null,
+          input.actor ?? 'opencode',
+          input.idempotency_key ?? null,
+          now,
+          now
+        );
+      const row = this.db
+        .prepare('SELECT * FROM automation_creations WHERE user_id = ? AND pattern_key = ?')
+        .get(String(input.user_id), String(input.pattern_key));
+      return { record: publicAutomationCreation(row), created: row?.id === id };
+    });
+  }
+
+  updateAutomationCreation(id, patch = {}) {
+    const now = nowMs();
+    return this.transaction(() => {
+      const row = this.db.prepare('SELECT * FROM automation_creations WHERE id = ?').get(id);
+      if (!row) fail('AUTOMATION_NOT_FOUND', `Automation creation '${id}' does not exist`);
+      this.db
+        .prepare(
+          `UPDATE automation_creations
+           SET status = ?, items_json = ?, error = ?, updated_at = ?
+           WHERE id = ?`
+        )
+        .run(
+          patch.status ?? row.status,
+          JSON.stringify(patch.items ?? parseJson(row.items_json, [])),
+          patch.error === undefined ? row.error : patch.error,
+          now,
+          id
+        );
+      return publicAutomationCreation(
+        this.db.prepare('SELECT * FROM automation_creations WHERE id = ?').get(id)
+      );
+    });
+  }
+
   listTasks(input = {}) {
     const limit = Math.min(200, Math.max(1, Math.trunc(input.limit ?? 20)));
     const offset = Math.max(0, Math.trunc(input.offset ?? 0));
@@ -1275,6 +1418,13 @@ export class BridgeStore {
           .get()?.c ?? 0
       )
     };
+    const automations = { total: 0, created: 0, partial: 0, failed: 0, pending: 0 };
+    for (const row of this.db
+      .prepare('SELECT status, COUNT(*) AS c FROM automation_creations GROUP BY status')
+      .all()) {
+      automations[row.status] = Number(row.c);
+      automations.total += Number(row.c);
+    }
 
     return {
       db_path: this.dbPath,
@@ -1282,6 +1432,7 @@ export class BridgeStore {
       total_tasks: Object.values(counts).reduce((sum, value) => sum + value, 0),
       late_results: lateResults,
       fallbacks,
+      automations,
       active_workers: workers,
       pending_preview: pendingPreview,
       awaiting_review: awaitingReview,

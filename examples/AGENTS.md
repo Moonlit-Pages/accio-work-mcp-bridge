@@ -53,6 +53,16 @@ Record the OpenCode result with `accio_record_fallback_result`; the original tas
 unchanged and the result is handed back to Accio for verification. Never run an Accio task
 by default, and never record a fallback result without authorization.
 
+## Recurring automation after stability
+
+When the same user/pattern has delivered high quality repeatedly, use
+`accio_automation_plan` first. Creation is allowed only when the latest three reviews are
+approved, with no fallback, no open remediation and no repeated errors. Then call
+`accio_create_recurring_automation`; it is idempotent per user+pattern. A heartbeat is
+created only for recurring schedules, never for a one-off `at` schedule. Skill/plugin
+creation uses the configured automation adapter; an `ADAPTER_NOT_CONFIGURED` result is a
+failure, not success. Do not create a recurring automation before the gate passes.
+
 ## Cancellation and late results
 
 - A foreground shell timeout is not proof that the worker is dead. Check

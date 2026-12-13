@@ -1,7 +1,7 @@
 # Delivery, review, fallback and governance
 
 This document covers the 1.2.1 delivery/review extensions. Existing tools are unchanged; the
-new tools are additive (17 tools total).
+new tools are additive (20 tools total).
 
 ## Delivery policy
 

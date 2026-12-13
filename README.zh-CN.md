@@ -106,6 +106,9 @@ stateDiagram-v2
 | `accio_request_fallback` | OpenCode | 仅在拒绝/失败交付、已尝试整改且有证据后，授权 OpenCode 兜底。 |
 | `accio_record_fallback_result` | OpenCode | 记录已授权的兜底结果并交回 Accio；不改变原任务状态。 |
 | `accio_record_lesson` | OpenCode | 审核拒绝后，把约束和回归检查写入 `governance/`。 |
+| `accio_automation_plan` | OpenCode | 分析用户/任务模式的稳定性门禁、证据和建议自动化方案。 |
+| `accio_create_recurring_automation` | OpenCode | 门禁通过后创建 Accio 定时任务、heartbeat、技能和插件；幂等且留痕。 |
+| `accio_list_automation_creations` | 任意 | 查看重复任务自动化创建审计记录。 |
 | `accio_resolve_expert` | OpenCode / Codex | 对已安装专家排名，返回精确 `expert_id`；歧义时必须由用户选择。 |
 | `accio_route_task` | OpenCode / Codex | 判断单专家 / 现有专家团 / 新建专家团，返回明确 ID 和理由。 |
 | `accio_list_tasks` | 任意 | 按状态、Worker、父任务过滤任务列表。 |
@@ -116,6 +119,9 @@ stateDiagram-v2
 交付策略和恢复闭环见 [docs/DELIVERY_AND_REVIEW.md](docs/DELIVERY_AND_REVIEW.md)：
 `text` / `images` / `video_frames`（抽帧图片 + 元数据，禁止原始视频）、结构化拒绝与整改、
 受门禁控制的 OpenCode 兜底，以及 `governance/` 下的治理 lessons。
+
+稳定重复任务见 [docs/AUTOMATION.md](docs/AUTOMATION.md)：最近 3 次审核通过、无兜底、无未关闭
+整改、无重复错误后，才由 Accio 创建定时任务、`hearbeat`、技能和插件。
 
 ## 环境要求
 
@@ -132,7 +138,7 @@ git clone https://github.com/Moonlit-Pages/accio-work-mcp-bridge.git
 cd accio-work-mcp-bridge
 
 node src/cli.js doctor      # 检查 Node 版本、数据库完整性和队列状态
-npm test                    # 35 个测试：队列 + 触发器 + 专家 + 专家团 + 恢复 + 交付
+npm test                    # 42 个测试：队列 + 触发器 + 专家 + 专家团 + 恢复 + 交付 + 自动化
 npm run demo                # 完整演示：下发 -> 领取 -> 进度 -> 结果 -> 审核
 node src/cli.js config      # 输出本机绝对路径的 MCP 配置片段
 node src/cli.js experts sync # 同步当前 Accio 空间已安装专家
@@ -193,7 +199,7 @@ node src/cli.js experts sync # 同步当前 Accio 空间已安装专家
    ACCIO_BRIDGE_HOME=C:\Users\you\.accio-work-bridge
    ```
 
-6. 保存并执行连接测试，应显示 **17 个工具**。
+6. 保存并执行连接测试，应显示 **20 个工具**。
 
 **方式 B：本地 Gateway 脚本（尽力而为）**
 
