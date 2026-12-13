@@ -324,6 +324,7 @@ test('team session dispatch creates a team_new automation without a DM conversat
     assert.equal(automation.body.target.type, 'team_new');
     assert.equal(automation.body.target.leadAgentId, 'MID-A');
     assert.deepEqual(automation.body.target.agentIds, ['MID-A', 'MID-B', 'MID-C']);
+    assert.equal(automation.body.target.mode, 'legacy');
     assert.equal(automation.body.prompt, 'team worker prompt');
   } finally {
     await close(server);

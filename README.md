@@ -116,7 +116,7 @@ git clone https://github.com/Moonlit-Pages/accio-work-mcp-bridge.git
 cd accio-work-mcp-bridge
 
 node src/cli.js doctor      # Node version, DB integrity, queue health
-npm test                    # 19 tests: queue + dispatcher + experts + teams
+npm test                    # 20 tests: queue + dispatcher + experts + teams
 npm run demo                # full submit -> claim -> progress -> result -> review
 node src/cli.js config      # absolute-path config snippets for this machine
 node src/cli.js experts sync # snapshot installed Accio experts (run in the target space)

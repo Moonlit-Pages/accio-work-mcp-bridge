@@ -150,6 +150,16 @@ test('router chooses an existing team when the team name is explicit', () => {
   assert.equal(result.ambiguous, false);
 });
 
+test('router prefers an exact team name even when capability coverage is partial', () => {
+  const result = routeTask(
+    { query: '国际站SEO优化 只读检查商品标题' },
+    { expertRegistry, teamRegistry }
+  );
+  assert.equal(result.decision, 'existing_team');
+  assert.equal(result.team.team_id, 'CID-SEO');
+  assert.equal(result.ambiguous, false);
+});
+
 test('router proposes a new team when no existing team covers the capabilities', () => {
   const result = routeTask(
     { query: '同时做 SEO、发品、详情页设计和数据分析' },

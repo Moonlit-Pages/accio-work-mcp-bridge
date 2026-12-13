@@ -153,7 +153,10 @@ function scoreTeam(query, team) {
 
 export function resolveTeams(query, registry, { limit = 5 } = {}) {
   const candidates = (registry?.teams ?? [])
-    .map((team) => ({ ...team, ...scoreTeam(query, team) }))
+    .map((team) => {
+      const { score, reasons } = scoreTeam(query, team);
+      return { ...team, score, match_reasons: reasons };
+    })
     .filter((team) => team.score > 0)
     .sort((a, b) => b.score - a.score || (b.updated_at ?? 0) - (a.updated_at ?? 0))
     .slice(0, limit);

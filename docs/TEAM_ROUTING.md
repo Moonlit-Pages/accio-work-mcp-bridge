@@ -114,7 +114,8 @@ New team:
 Use `ACCIO_BRIDGE_DISPATCH_MODE=session`.
 
 - Existing team: the bridge loads its member composition and creates a `team_new` automation
-  with those members. It does **not** reuse the old team conversation.
+  with those members and `mode: "legacy"` (required by Accio's target schema). It does
+  **not** reuse the old team conversation.
 - New team: the bridge uses the explicit `team_agent_ids` and creates the same `team_new`
   automation.
 - Gateway mode (fixed automation) rejects team tasks; teams need session mode.

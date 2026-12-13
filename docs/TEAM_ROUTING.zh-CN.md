@@ -111,7 +111,8 @@ Accio 同时有**专家**和**专家团**。专家团是可复用的成员组合
 
 使用 `ACCIO_BRIDGE_DISPATCH_MODE=session`。
 
-- 现有专家团：桥读取成员组合，创建 `team_new` 自动化，使用这些成员；**不复用旧团队会话**。
+- 现有专家团：桥读取成员组合，创建 `team_new` 自动化，使用这些成员并带上
+  `mode: "legacy"`（Accio 的目标 schema 要求）；**不复用旧团队会话**。
 - 新建专家团：使用显式 `team_agent_ids` 创建同样的 `team_new` 自动化。
 - Gateway 固定 Worker 模式拒绝团队任务；团队必须用 session 模式。
 

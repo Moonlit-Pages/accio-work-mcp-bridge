@@ -15,6 +15,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Documented that fixed-conversation dispatcher automations are wake-up mechanisms, not
   session factories, and must not claim unrelated new tasks.
 
+### Fixed
+
+- Team resolver now preserves `match_reasons`, so an exact team name is auto-recommended
+  even when the team covers only part of the detected capabilities.
+- Team session dispatch now sends `mode: "legacy"` in the `team_new` target. Accio's
+  gateway target normalizer requires an explicit team mode and otherwise rejects the
+  whole automation with `target is required`.
+
 ## [1.2.0] - 2026-12-13
 
 ### Added

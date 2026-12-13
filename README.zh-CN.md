@@ -116,7 +116,7 @@ git clone https://github.com/Moonlit-Pages/accio-work-mcp-bridge.git
 cd accio-work-mcp-bridge
 
 node src/cli.js doctor      # 检查 Node 版本、数据库完整性和队列状态
-npm test                    # 19 个测试：队列 + 触发器 + 专家 + 专家团
+npm test                    # 20 个测试：队列 + 触发器 + 专家 + 专家团
 npm run demo                # 完整演示：下发 -> 领取 -> 进度 -> 结果 -> 审核
 node src/cli.js config      # 输出本机绝对路径的 MCP 配置片段
 node src/cli.js experts sync # 同步当前 Accio 空间已安装专家

@@ -240,7 +240,10 @@ async function dispatchViaTeamSession(config, task, { fetchImpl, reason, env }) 
       target: {
         type: 'team_new',
         leadAgentId: team.lead_agent_id,
-        agentIds: team.member_ids
+        agentIds: team.member_ids,
+        // Accio's /automations target normalizer requires an explicit team mode.
+        // Without it the gateway rejects the whole target with "target is required".
+        mode: 'legacy'
       },
       agentId: team.lead_agent_id,
       payloadKind: 'agent',
