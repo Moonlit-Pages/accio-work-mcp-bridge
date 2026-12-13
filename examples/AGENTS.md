@@ -44,6 +44,25 @@ Never review a task claimed by the same identity.
   constraint and a recheckable regression command. The lesson links the task and rejected
   review event and is written under `governance/`.
 
+## Two-phase publishing
+
+- Never combine draft generation and publication in one task. Use
+  `phase: "draft"` first; the worker must not call `product_submit_draft`.
+- Review the draft with `review_phase: "draft"` (or `pre_publish`). Approval means the draft
+  is safe to publish, not that the product is live.
+- Create the publish task with `phase: "publish"` and `approved_task_id`. The bridge refuses
+  it unless the draft is `approved`.
+- The publish result must include `publication` with `tool`, `result` and a `readback`
+  containing `readback_at`; product tasks also need `productDescType` and `isAiEdit`.
+- Review the publish result with `review_phase: "post_publish"`, then record an independent
+  readback with `accio_record_publication_verification`. If verification is rejected, do not
+  retry the same product automatically; resolve `reconciliation` first.
+- A `pending` task with `blocked: true` is not normal queue work. Read `blocked_reason`
+  before claiming or resubmitting. Workers should call `accio_report_checkpoint` with
+  `status: "blocked"` when a gate (for example JACC completeness) fails.
+- Failed tasks can be reviewed with `accio_review_failure`; this keeps the failure but
+  enables remediation and governance lessons.
+
 ## Fallback gate
 
 Accio is the default executor. OpenCode may complete a task only after
@@ -57,11 +76,12 @@ by default, and never record a fallback result without authorization.
 
 When the same user/pattern has delivered high quality repeatedly, use
 `accio_automation_plan` first. Creation is allowed only when the latest three reviews are
-approved, with no fallback, no open remediation and no repeated errors. Then call
-`accio_create_recurring_automation`; it is idempotent per user+pattern. A heartbeat is
-created only for recurring schedules, never for a one-off `at` schedule. Skill/plugin
-creation uses the configured automation adapter; an `ADAPTER_NOT_CONFIGURED` result is a
-failure, not success. Do not create a recurring automation before the gate passes.
+approved, with no fallback, no open remediation and no repeated errors. Approved publish
+tasks must also have a `verified` publication verification; a draft approval alone is not
+enough. Then call `accio_create_recurring_automation`; it is idempotent per user+pattern. A
+heartbeat is created only for recurring schedules, never for a one-off `at` schedule.
+Skill/plugin creation uses the configured automation adapter; an `ADAPTER_NOT_CONFIGURED`
+result is a failure, not success. Do not create a recurring automation before the gate passes.
 
 ## Cancellation and late results
 

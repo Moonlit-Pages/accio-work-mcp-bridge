@@ -111,7 +111,7 @@ export function recordLesson({
     event_id: eventKey,
     created_at: createdAt,
     created_by: actor,
-    source: 'rejected_review',
+    source: task.review?.phase === 'failure' ? 'failure_review' : 'rejected_review',
     constraint: constraint.trim(),
     issues,
     remediation,

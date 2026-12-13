@@ -5,7 +5,41 @@ All notable changes to this project are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [1.2.2] - 2026-12-13
+
+### Added
+
+- Two-phase publishing: `phase: "draft"` generates and reviews a draft without publishing;
+  `phase: "publish"` requires an approved draft (`PUBLISH_PARENT_NOT_APPROVED`), forces
+  `publish_required=true` and records `approved_task_id`.
+- Structured publication evidence on `accio_submit_result` (`publication.tool`,
+  `publication.result`, `publication.readback`). Publish tasks without it return
+  `PUBLICATION_EVIDENCE_REQUIRED`; drafts cannot submit it
+  (`PUBLICATION_NOT_ALLOWED_IN_DRAFT`).
+- `review_phase` for `accio_review_task` (`draft`, `pre_publish`, `post_publish`, `final`)
+  with per-phase validation, so draft approval and live publication approval are distinct.
+- `accio_record_publication_verification`: independent online readback after a publish
+  review. A rejected verification sets `reconciliation.required=true` and forbids automatic
+  retry of the same product.
+- `accio_review_failure`: rejected quality review for failed, cancelled or blocked-pending
+  tasks. Keeps the task status but enables remediation, governance lessons and
+  `source: "failure_review"`.
+- `accio_report_checkpoint`: worker checkpoints (`passed`/`blocked`) such as the JACC
+  pre-publish gate. Blocked tasks expose `blocked: true`, `blocked_reason` and the last
+  checkpoint in `accio_get_status`, `accio_list_tasks` and the queue summary.
+- Automation gate: approved publish tasks require `verification.status=verified`; otherwise
+  `PUBLICATION_NOT_VERIFIED` blocks recurring automation.
+- Tests covering the draft/publish gate, publication evidence validation, review phases,
+  verification/reconciliation, blocked visibility, failure review and the automation gate.
+
+### Changed
+
+- `pending` tasks with an error are reported as blocked instead of indistinguishable queue
+  entries.
+- Schema version 5 adds publication, verification, reconciliation, checkpoint and phase
+  columns; migration remains additive and idempotent.
+
+## [1.2.1] - 2026-12-13
 
 ### Added
 
@@ -30,11 +64,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Accio automation adapter: scheduled task/heartbeat through the local gateway, with an
   HTTP adapter (`ACCIO_BRIDGE_AUTOMATION_ADAPTER_URL`) for scheduled task, heartbeat, skill
   and plugin creation and audited failure reporting.
-
-## [1.2.1] - 2026-12-13
-
-### Added
-
 - Session isolation policy (`docs/SESSION_ISOLATION.md`, Chinese version) and an
   orchestrator `AGENTS.md` snippet: new tasks get a new Accio conversation, only genuine
   continuations reuse a conversation, and uncertain requests require user confirmation.

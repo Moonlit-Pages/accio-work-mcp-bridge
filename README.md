@@ -83,6 +83,32 @@ without reopening the task.
 
 A rejected result is a normal outcome. Submit a follow-up task with `parent_id` set and the review findings in the brief.
 
+### Two-phase publishing
+
+Irreversible actions such as `product_submit_draft` use two tasks instead of one:
+
+```mermaid
+stateDiagram-v2
+  [*] --> draft: accio_submit_task (phase=draft)
+  draft --> draft_submitted: accio_submit_result (no publication evidence)
+  draft_submitted --> draft_approved: accio_review_task (review_phase=draft)
+  draft_approved --> publish: accio_submit_task (phase=publish, approved_task_id)
+  publish --> publish_submitted: accio_submit_result (publication evidence required)
+  publish_submitted --> publish_approved: accio_review_task (review_phase=post_publish)
+  publish_approved --> verified: accio_record_publication_verification
+  publish_approved --> reconciliation: verification rejected
+```
+
+- `phase=draft` may not carry publication evidence (`PUBLICATION_NOT_ALLOWED_IN_DRAFT`).
+- `phase=publish` requires an approved parent (`PUBLISH_PARENT_NOT_APPROVED`) and structured
+  `publication` evidence (`PUBLICATION_EVIDENCE_REQUIRED`): tool, result and an online readback
+  with `readback_at`; product tasks also need `productDescType` and `isAiEdit`.
+- Publish reviews must use `review_phase=post_publish`; draft reviews use `draft` or `pre_publish`.
+- Verification is recorded after approval and never reopens the task. A rejected verification
+  sets `reconciliation.required=true`; automatic retry of the same product is not allowed.
+- A `pending` task with an error, or a task whose last checkpoint is `blocked`, is reported as
+  `blocked: true` with `blocked_reason` so it cannot be mistaken for a normal queue entry.
+
 ## Tools
 
 Core 8 tools from the original design:
@@ -103,6 +129,9 @@ Extensions:
 | Tool | Caller | Purpose |
 | --- | --- | --- |
 | `accio_review_task` | OpenCode / Codex | Record an independent verdict with checklist, issues, evidence and executable remediation. |
+| `accio_review_failure` | OpenCode / Codex | Record a rejected quality review on a failed, cancelled or blocked-pending task; enables remediation and governance lessons without reopening the task. |
+| `accio_record_publication_verification` | OpenCode / Codex | Record independent online readback after a publish task; a rejected verification requires human reconciliation. |
+| `accio_report_checkpoint` | Accio Work | Record a process checkpoint (`passed`/`blocked`) such as the JACC pre-publish gate; blocked tasks become visible in status and queue summaries. |
 | `accio_submit_late_result` | Accio Work / OpenCode | Record business evidence on a cancelled/failed task without reopening it; use the original token or audited manual reconciliation. |
 | `accio_request_fallback` | OpenCode | Authorize OpenCode fallback only after a rejected/failed delivery, remediation attempts and evidence. |
 | `accio_record_fallback_result` | OpenCode | Record the authorized fallback result and hand it back to Accio; task status is unchanged. |
@@ -204,7 +233,7 @@ See [docs/OPENCODE_SETUP.md](docs/OPENCODE_SETUP.md) for workflow guidance and a
    ACCIO_BRIDGE_HOME=C:\Users\you\.accio-work-bridge
    ```
 
-6. Save and run the built-in connection test. It should report **20 tools**.
+6. Save and run the built-in connection test. It should report **23 tools**.
 
 **Option B — local gateway script (best effort):**
 

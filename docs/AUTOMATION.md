@@ -1,6 +1,7 @@
 # Stable recurring automation
 
-This is an incremental capability on top of 1.2.1. It does not change existing tools or the
+This is an incremental capability on top of 1.2.1 and the two-phase publication lifecycle
+added in 1.2.2. It does not change existing tools or the
 delivery/review/fallback/governance flows.
 
 ## Pattern identification
@@ -31,6 +32,8 @@ For reliable grouping, set both in task metadata:
 when all checks pass:
 
 - The latest **3** reviewed tasks for the same user and pattern are `approved`.
+- Approved publish tasks also have a `verified` publication verification
+  (`PUBLICATION_NOT_VERIFIED`); draft approval alone is not enough.
 - No task in the pattern used the OpenCode fallback.
 - No rejected review has unclosed remediation (a later approved review closes it).
 - The same issue key does not appear in multiple rejected reviews in the recent window.

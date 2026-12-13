@@ -16,7 +16,7 @@ import {
 } from './config.js';
 import { BridgeError, fail, isSqliteBusy } from './errors.js';
 
-const SCHEMA_VERSION = 4;
+const SCHEMA_VERSION = 5;
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS tasks (
@@ -79,7 +79,21 @@ CREATE TABLE IF NOT EXISTS tasks (
   submitted_at        INTEGER,
   reviewed_at         INTEGER,
   finished_at         INTEGER,
-  due_at              INTEGER
+  due_at              INTEGER,
+  risk                TEXT NOT NULL DEFAULT 'write',
+  phase               TEXT NOT NULL DEFAULT 'single',
+  publish_required    INTEGER NOT NULL DEFAULT 0,
+  approved_task_id    TEXT,
+  publication_json    TEXT,
+  late_publication_json TEXT,
+  fallback_publication_json TEXT,
+  verification_json   TEXT,
+  reconciliation_json TEXT,
+  review_phase        TEXT,
+  last_checkpoint     TEXT,
+  last_checkpoint_status TEXT,
+  last_checkpoint_at  INTEGER,
+  blocked_reason      TEXT
 );
 
 CREATE UNIQUE INDEX IF NOT EXISTS idx_tasks_idempotency
@@ -172,6 +186,25 @@ function publicTask(row, options = {}) {
     workspace: row.workspace ?? null,
     priority: Number(row.priority),
     status: row.status,
+    risk: row.risk ?? 'write',
+    phase: row.phase ?? 'single',
+    publish_required: Boolean(row.publish_required),
+    approved_task_id: row.approved_task_id ?? null,
+    blocked: Boolean(
+      (row.blocked_reason &&
+        ['claimed', 'running', 'pending'].includes(row.status)) ||
+        (row.status === 'pending' && row.error)
+    ),
+    blocked_reason:
+      row.blocked_reason ?? (row.status === 'pending' && row.error ? row.error : null),
+    checkpoint:
+      row.last_checkpoint === null || row.last_checkpoint === undefined
+        ? null
+        : {
+            name: row.last_checkpoint,
+            status: row.last_checkpoint_status ?? null,
+            at: toIso(row.last_checkpoint_at)
+          },
     claimed_by: row.claimed_by ?? null,
     claimed_at: toIso(row.claimed_at),
     lease_expires_at: toIso(row.lease_expires_at),
@@ -189,6 +222,9 @@ function publicTask(row, options = {}) {
       policy: parseJson(row.delivery_policy, null),
       metadata: parseJson(row.delivery_metadata, null)
     },
+    publication: parseJson(row.publication_json, null),
+    verification: parseJson(row.verification_json, null),
+    reconciliation: parseJson(row.reconciliation_json, null),
     late_result:
       row.late_submitted_at === null || row.late_submitted_at === undefined
         ? null
@@ -197,6 +233,7 @@ function publicTask(row, options = {}) {
             result: row.late_result ?? null,
             artifacts: parseJson(row.late_artifacts, []),
             delivery_metadata: parseJson(row.late_delivery_metadata, null),
+            publication: parseJson(row.late_publication_json, null),
             submitted_at: toIso(row.late_submitted_at),
             submitted_by: row.late_submitted_by ?? null,
             reason: row.late_reason ?? null
@@ -212,6 +249,7 @@ function publicTask(row, options = {}) {
       evidence: parseJson(row.review_evidence, []),
       remediation: parseJson(row.review_remediation, []),
       quality: parseJson(row.review_quality, null),
+      phase: row.review_phase ?? null,
       reviewed_at: toIso(row.reviewed_at)
     },
     fallback:
@@ -228,6 +266,7 @@ function publicTask(row, options = {}) {
             result_summary: row.fallback_result_summary ?? null,
             result: row.fallback_result ?? null,
             artifacts: parseJson(row.fallback_artifacts, []),
+            publication: parseJson(row.fallback_publication_json, null),
             completed_at: toIso(row.fallback_completed_at),
             completed_by: row.fallback_completed_by ?? null,
             completion_evidence: parseJson(row.fallback_completion_evidence, []),
@@ -260,6 +299,16 @@ function briefTask(row) {
     attempts: Number(row.attempts),
     progress_percent: row.progress_percent === null ? null : Number(row.progress_percent),
     delivery_kind: row.delivery_kind ?? 'text',
+    risk: row.risk ?? 'write',
+    phase: row.phase ?? 'single',
+    publish_required: Boolean(row.publish_required),
+    blocked: Boolean(
+      (row.blocked_reason &&
+        ['claimed', 'running', 'pending'].includes(row.status)) ||
+        (row.status === 'pending' && row.error)
+    ),
+    blocked_reason:
+      row.blocked_reason ?? (row.status === 'pending' && row.error ? row.error : null),
     review_status: row.review_status ?? 'none',
     fallback_status: row.fallback_status ?? 'none',
     created_at: toIso(row.created_at),
@@ -367,7 +416,21 @@ export class BridgeStore {
       ['fallback_completed_at', 'INTEGER'],
       ['fallback_completed_by', 'TEXT'],
       ['fallback_completion_evidence', 'TEXT'],
-      ['fallback_verification', 'TEXT']
+      ['fallback_verification', 'TEXT'],
+      ['risk', "TEXT NOT NULL DEFAULT 'write'"],
+      ['phase', "TEXT NOT NULL DEFAULT 'single'"],
+      ['publish_required', 'INTEGER NOT NULL DEFAULT 0'],
+      ['approved_task_id', 'TEXT'],
+      ['publication_json', 'TEXT'],
+      ['late_publication_json', 'TEXT'],
+      ['fallback_publication_json', 'TEXT'],
+      ['verification_json', 'TEXT'],
+      ['reconciliation_json', 'TEXT'],
+      ['review_phase', 'TEXT'],
+      ['last_checkpoint', 'TEXT'],
+      ['last_checkpoint_status', 'TEXT'],
+      ['last_checkpoint_at', 'INTEGER'],
+      ['blocked_reason', 'TEXT']
     ];
     for (const [name, type] of additions) {
       if (!columns.has(name)) {
@@ -467,13 +530,49 @@ export class BridgeStore {
         }
       }
 
+      const phase = input.phase ?? 'single';
+      let approvedTaskId = input.approved_task_id ?? null;
+      let publishRequired = Boolean(input.publish_required);
+      if (phase === 'publish') {
+        if (!approvedTaskId) {
+          fail('INVALID_ARGUMENT', 'phase=publish requires approved_task_id or parent_id');
+        }
+        const approved = this.getRaw(approvedTaskId);
+        if (!approved) {
+          fail('TASK_NOT_FOUND', `Approved draft task '${approvedTaskId}' does not exist`);
+        }
+        if (approved.status !== 'approved') {
+          fail(
+            'PUBLISH_PARENT_NOT_APPROVED',
+            `Publish phase requires an approved draft task (status=${approved.status}).`,
+            { approved_task_id: approved.id, status: approved.status }
+          );
+        }
+        if ((approved.phase ?? 'single') !== 'draft') {
+          fail(
+            'PUBLISH_PARENT_NOT_APPROVED',
+            `Publish phase requires a draft-phase parent (phase=${approved.phase ?? 'single'}).`,
+            { approved_task_id: approved.id, phase: approved.phase ?? 'single' }
+          );
+        }
+        approvedTaskId = approved.id;
+        publishRequired = true;
+      }
+      if (phase === 'draft' && publishRequired) {
+        fail('INVALID_ARGUMENT', 'phase=draft cannot set publish_required=true');
+      }
+      if ((input.risk ?? 'write') === 'read_only' && publishRequired) {
+        fail('INVALID_ARGUMENT', 'read_only tasks cannot require publication');
+      }
+
       this.db
         .prepare(
           `INSERT INTO tasks (
              id, parent_id, title, instructions, acceptance_criteria, workspace, priority,
              status, attempts, metadata, idempotency_key, delivery_kind, delivery_policy,
+             risk, phase, publish_required, approved_task_id,
              review_status, created_at, updated_at, due_at
-           ) VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', 0, ?, ?, ?, ?, 'none', ?, ?, ?)`
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', 0, ?, ?, ?, ?, ?, ?, ?, ?, 'none', ?, ?, ?)`
         )
         .run(
           id,
@@ -487,6 +586,10 @@ export class BridgeStore {
           idempotencyKey,
           input.delivery_kind ?? 'text',
           input.delivery_policy === undefined ? null : JSON.stringify(input.delivery_policy),
+          input.risk ?? 'write',
+          phase,
+          publishRequired ? 1 : 0,
+          nullable(approvedTaskId),
           now,
           now,
           nullable(input.due_at)
@@ -495,7 +598,10 @@ export class BridgeStore {
       this.appendEvent(id, 'created', input.actor ?? 'orchestrator', 'Task submitted', {
         parent_id: input.parent_id ?? null,
         priority,
-        delivery_kind: input.delivery_kind ?? 'text'
+        delivery_kind: input.delivery_kind ?? 'text',
+        risk: input.risk ?? 'write',
+        phase,
+        publish_required: publishRequired
       });
 
       return { task: publicTask(this.getRaw(id)), created: true, deduplicated: false };
@@ -711,6 +817,20 @@ export class BridgeStore {
     return this.transaction(() => {
       const row = this.getRaw(input.task_id);
       this.assertClaim(row, input.claim_token);
+      if (row.phase === 'draft' && input.publication) {
+        fail(
+          'PUBLICATION_NOT_ALLOWED_IN_DRAFT',
+          'Draft phase must not submit publication evidence; publish in a separate publish task.',
+          { task_id: row.id, phase: row.phase }
+        );
+      }
+      if ((row.publish_required || row.phase === 'publish') && !input.publication) {
+        fail('PUBLICATION_EVIDENCE_REQUIRED', 'Structured publication evidence is required', {
+          task_id: row.id,
+          phase: row.phase ?? 'single',
+          publish_required: Boolean(row.publish_required)
+        });
+      }
       const leaseExpired =
         row.lease_expires_at !== null &&
         row.lease_expires_at !== undefined &&
@@ -721,8 +841,8 @@ export class BridgeStore {
         .prepare(
           `UPDATE tasks
            SET status = 'submitted', review_status = 'pending', result_summary = ?,
-               result = ?, artifacts = ?, delivery_metadata = ?, error = NULL,
-               progress_percent = 100, progress_message = ?, submitted_at = ?,
+               result = ?, artifacts = ?, delivery_metadata = ?, publication_json = ?,
+               error = NULL, progress_percent = 100, progress_message = ?, submitted_at = ?,
                updated_at = ?, claim_token = NULL, lease_expires_at = NULL
            WHERE id = ?`
         )
@@ -731,6 +851,7 @@ export class BridgeStore {
           input.result ?? input.summary,
           JSON.stringify(artifacts),
           input.delivery_metadata === undefined ? null : JSON.stringify(input.delivery_metadata),
+          input.publication === undefined ? null : JSON.stringify(input.publication),
           input.summary,
           now,
           now,
@@ -740,6 +861,7 @@ export class BridgeStore {
       this.appendEvent(row.id, 'submitted', row.claimed_by, input.summary, {
         artifacts: artifacts.length,
         delivery_kind: row.delivery_kind ?? 'text',
+        publication: Boolean(input.publication),
         lease_expired: leaseExpired
       });
 
@@ -934,7 +1056,8 @@ export class BridgeStore {
         .prepare(
           `UPDATE tasks
            SET late_result_summary = ?, late_result = ?, late_artifacts = ?,
-               late_delivery_metadata = ?, late_submitted_at = ?, late_submitted_by = ?,
+               late_delivery_metadata = ?, late_publication_json = ?,
+               late_submitted_at = ?, late_submitted_by = ?,
                late_reason = ?, updated_at = ?
            WHERE id = ?`
         )
@@ -943,6 +1066,7 @@ export class BridgeStore {
           result,
           JSON.stringify(artifacts),
           input.delivery_metadata === undefined ? null : JSON.stringify(input.delivery_metadata),
+          input.publication === undefined ? null : JSON.stringify(input.publication),
           now,
           submittedBy,
           input.reason ?? null,
@@ -954,6 +1078,7 @@ export class BridgeStore {
         status: row.status,
         late: true,
         artifacts: artifacts.length,
+        publication: Boolean(input.publication),
         token_authenticated: tokenAuthenticated,
         reason: input.reason ?? null
       });
@@ -994,6 +1119,34 @@ export class BridgeStore {
         fail('INVALID_ARGUMENT', "verdict must be 'approved' or 'rejected'");
       }
 
+      if (row.publish_required && !row.publication_json) {
+        fail(
+          'PUBLICATION_EVIDENCE_REQUIRED',
+          'A publish task cannot be reviewed without structured publication evidence.',
+          { task_id: row.id, phase: row.phase ?? 'single' }
+        );
+      }
+      const reviewPhase =
+        input.review_phase ??
+        (row.phase === 'draft'
+          ? 'draft'
+          : row.publish_required || row.phase === 'publish'
+            ? 'post_publish'
+            : 'final');
+      const allowedPhases =
+        row.phase === 'draft'
+          ? ['draft', 'pre_publish']
+          : row.publish_required || row.phase === 'publish'
+            ? ['post_publish']
+            : ['final', 'post_publish'];
+      if (!allowedPhases.includes(reviewPhase)) {
+        fail('INVALID_ARGUMENT', `review_phase must be one of ${allowedPhases.join(', ')}`, {
+          task_id: row.id,
+          phase: row.phase ?? 'single',
+          review_phase: reviewPhase
+        });
+      }
+
       const issues = Array.isArray(input.issues) ? input.issues : [];
       const evidence = Array.isArray(input.evidence) ? input.evidence : [];
       const remediation = Array.isArray(input.remediation) ? input.remediation : [];
@@ -1015,8 +1168,8 @@ export class BridgeStore {
           `UPDATE tasks
            SET status = ?, review_status = ?, reviewer = ?, review_comment = ?,
                review_checklist = ?, review_issues = ?, review_evidence = ?,
-               review_remediation = ?, review_quality = ?, reviewed_at = ?,
-               finished_at = ?, updated_at = ?
+               review_remediation = ?, review_quality = ?, review_phase = ?,
+               reviewed_at = ?, finished_at = ?, updated_at = ?
            WHERE id = ?`
         )
         .run(
@@ -1029,6 +1182,7 @@ export class BridgeStore {
           JSON.stringify(evidence),
           JSON.stringify(remediation),
           quality === null ? null : JSON.stringify(quality),
+          reviewPhase,
           now,
           now,
           now,
@@ -1042,7 +1196,8 @@ export class BridgeStore {
         issues,
         evidence,
         remediation,
-        quality
+        quality,
+        review_phase: reviewPhase
       });
 
       return { task: publicTask(this.getRaw(row.id)), verdict };
@@ -1182,6 +1337,7 @@ export class BridgeStore {
           `UPDATE tasks
            SET fallback_status = 'completed', fallback_result_summary = ?, fallback_result = ?,
                fallback_artifacts = ?, fallback_completion_evidence = ?,
+               fallback_publication_json = ?,
                fallback_completed_at = ?, fallback_completed_by = ?, updated_at = ?
            WHERE id = ?`
         )
@@ -1190,6 +1346,7 @@ export class BridgeStore {
           input.result ?? input.summary,
           JSON.stringify(artifacts),
           JSON.stringify(Array.isArray(input.evidence) ? input.evidence : []),
+          input.publication === undefined ? null : JSON.stringify(input.publication),
           now,
           actor,
           now,
@@ -1319,6 +1476,234 @@ export class BridgeStore {
     });
   }
 
+  reviewFailure(input) {
+    const now = nowMs();
+
+    return this.transaction(() => {
+      const row = this.getRaw(input.task_id);
+      if (!row) fail('TASK_NOT_FOUND', `Task '${input.task_id}' does not exist`);
+      const allowed =
+        row.status === 'failed' ||
+        row.status === 'cancelled' ||
+        (row.status === 'pending' && row.error && Number(row.attempts) > 0);
+      if (!allowed) {
+        fail(
+          'REVIEW_FAILURE_NOT_ALLOWED',
+          `Failure review requires failed/cancelled or blocked-pending status (status=${row.status}).`,
+          { task_id: row.id, status: row.status }
+        );
+      }
+
+      const reviewer = String(input.reviewer).trim();
+      const worker = String(row.claimed_by ?? '').trim();
+      if (
+        worker &&
+        reviewer.toLowerCase() === worker.toLowerCase() &&
+        process.env.ACCIO_BRIDGE_ALLOW_SELF_REVIEW !== '1'
+      ) {
+        fail('SELF_REVIEW_FORBIDDEN', 'The reviewer must differ from the worker.', {
+          reviewer,
+          worker
+        });
+      }
+
+      const issues = Array.isArray(input.issues) ? input.issues : [];
+      const evidence = Array.isArray(input.evidence) ? input.evidence : [];
+      const remediation = Array.isArray(input.remediation) ? input.remediation : [];
+      const quality =
+        input.quality && typeof input.quality === 'object' && !Array.isArray(input.quality)
+          ? input.quality
+          : null;
+      if (issues.length === 0 || remediation.length === 0) {
+        fail(
+          'REVIEW_REMEDIATION_REQUIRED',
+          'A failure review must include at least one issue and one executable remediation action.',
+          { task_id: row.id, issues: issues.length, remediation: remediation.length }
+        );
+      }
+
+      this.db
+        .prepare(
+          `UPDATE tasks
+           SET review_status = 'rejected', reviewer = ?, review_comment = ?,
+               review_checklist = ?, review_issues = ?, review_evidence = ?,
+               review_remediation = ?, review_quality = ?, review_phase = 'failure',
+               reviewed_at = ?, updated_at = ?,
+               blocked_reason = COALESCE(blocked_reason, ?)
+           WHERE id = ?`
+        )
+        .run(
+          reviewer,
+          input.comment ?? null,
+          input.checklist === undefined ? null : JSON.stringify(input.checklist),
+          JSON.stringify(issues),
+          JSON.stringify(evidence),
+          JSON.stringify(remediation),
+          quality === null ? null : JSON.stringify(quality),
+          now,
+          now,
+          row.error ?? null,
+          row.id
+        );
+
+      this.appendEvent(row.id, 'failure_review', reviewer, input.comment ?? 'Failure reviewed', {
+        reviewer,
+        worker: row.claimed_by ?? null,
+        task_status: row.status,
+        issues,
+        evidence,
+        remediation,
+        quality,
+        review_phase: 'failure'
+      });
+
+      return { task: publicTask(this.getRaw(row.id)), verdict: 'rejected' };
+    });
+  }
+
+  verifyPublication(input) {
+    const now = nowMs();
+
+    return this.transaction(() => {
+      const row = this.getRaw(input.task_id);
+      if (!row) fail('TASK_NOT_FOUND', `Task '${input.task_id}' does not exist`);
+      if (!row.publish_required && row.phase !== 'publish') {
+        fail('VERIFICATION_NOT_ALLOWED', 'Task is not a publish task', {
+          task_id: row.id,
+          phase: row.phase ?? 'single'
+        });
+      }
+      if (row.status !== 'approved' && row.status !== 'rejected') {
+        fail('VERIFICATION_NOT_ALLOWED', 'Publication verification requires an approved/rejected task', {
+          task_id: row.id,
+          status: row.status
+        });
+      }
+      if (!row.publication_json) {
+        fail('PUBLICATION_EVIDENCE_REQUIRED', 'No publication evidence is recorded', {
+          task_id: row.id
+        });
+      }
+      const readback =
+        input.readback && typeof input.readback === 'object' && !Array.isArray(input.readback)
+          ? input.readback
+          : null;
+      if (!readback) fail('INVALID_ARGUMENT', 'readback must be an object');
+      const verdict = input.verdict;
+      if (verdict !== 'verified' && verdict !== 'rejected') {
+        fail('INVALID_ARGUMENT', "verdict must be 'verified' or 'rejected'");
+      }
+      const evidence = Array.isArray(input.evidence) ? input.evidence : [];
+
+      const existing = parseJson(row.verification_json, null);
+      if (existing) {
+        const same =
+          existing.status === verdict &&
+          existing.reviewer === (input.reviewer ?? 'opencode') &&
+          JSON.stringify(existing.readback) === JSON.stringify(readback) &&
+          JSON.stringify(existing.evidence) === JSON.stringify(evidence);
+        if (same) return { task: publicTask(row), verification: existing, idempotent: true };
+        fail('VERIFICATION_ALREADY_RECORDED', 'A different publication verification exists', {
+          task_id: row.id,
+          status: existing.status ?? null,
+          verified_at: existing.verified_at ?? null
+        });
+      }
+
+      const reviewer = String(input.reviewer ?? 'opencode').trim();
+      const verification = {
+        status: verdict,
+        reviewer,
+        comment: input.comment ?? null,
+        evidence,
+        readback,
+        verified_at: toIso(now)
+      };
+      const reconciliation =
+        verdict === 'rejected'
+          ? {
+              required: true,
+              reason: input.comment ?? 'Publication verification rejected',
+              created_at: toIso(now),
+              reviewer
+            }
+          : null;
+      this.db
+        .prepare(
+          `UPDATE tasks
+           SET verification_json = ?, reconciliation_json = ?, updated_at = ?
+           WHERE id = ?`
+        )
+        .run(
+          JSON.stringify(verification),
+          reconciliation === null ? null : JSON.stringify(reconciliation),
+          now,
+          row.id
+        );
+
+      this.appendEvent(
+        row.id,
+        verdict === 'verified' ? 'publication_verified' : 'publication_verification_rejected',
+        reviewer,
+        input.comment ?? `Publication ${verdict}`,
+        { verification, reconciliation }
+      );
+
+      return {
+        task: publicTask(this.getRaw(row.id)),
+        verification,
+        reconciliation,
+        idempotent: false
+      };
+    });
+  }
+
+  reportCheckpoint(input) {
+    const now = nowMs();
+
+    return this.transaction(() => {
+      const row = this.getRaw(input.task_id);
+      this.assertClaim(row, input.claim_token);
+      const checkpoint = String(input.checkpoint).trim();
+      if (!checkpoint) fail('INVALID_ARGUMENT', 'checkpoint is required');
+      const status = input.status ?? 'passed';
+      if (status !== 'passed' && status !== 'blocked') {
+        fail('INVALID_ARGUMENT', "status must be 'passed' or 'blocked'");
+      }
+      const message = input.message ?? `Checkpoint ${checkpoint} ${status}`;
+      this.db
+        .prepare(
+          `UPDATE tasks
+           SET last_checkpoint = ?, last_checkpoint_status = ?, last_checkpoint_at = ?,
+               blocked_reason = ?, updated_at = ?
+           WHERE id = ?`
+        )
+        .run(
+          checkpoint,
+          status,
+          now,
+          status === 'blocked' ? message : null,
+          now,
+          row.id
+        );
+
+      this.appendEvent(row.id, 'checkpoint', row.claimed_by, message, {
+        checkpoint,
+        status,
+        evidence: Array.isArray(input.evidence) ? input.evidence : [],
+        details: input.details ?? null
+      });
+
+      return {
+        task_id: row.id,
+        checkpoint,
+        status,
+        blocked: status === 'blocked',
+        at: toIso(now)
+      };
+    });
+  }
+
   listTasks(input = {}) {
     const limit = Math.min(200, Math.max(1, Math.trunc(input.limit ?? 20)));
     const offset = Math.max(0, Math.trunc(input.offset ?? 0));
@@ -1425,6 +1810,16 @@ export class BridgeStore {
       automations[row.status] = Number(row.c);
       automations.total += Number(row.c);
     }
+    const blocked = Number(
+      this.db
+        .prepare(
+          `SELECT COUNT(*) AS c FROM tasks
+           WHERE status IN ('pending','claimed','running')
+             AND (blocked_reason IS NOT NULL OR
+                  (status = 'pending' AND error IS NOT NULL))`
+        )
+        .get()?.c ?? 0
+    );
 
     return {
       db_path: this.dbPath,
@@ -1433,6 +1828,7 @@ export class BridgeStore {
       late_results: lateResults,
       fallbacks,
       automations,
+      blocked,
       active_workers: workers,
       pending_preview: pendingPreview,
       awaiting_review: awaitingReview,

@@ -123,6 +123,85 @@ function readArray(args, name) {
   return value;
 }
 
+function normalizeRisk(value) {
+  const risk = value ?? 'write';
+  if (!['read_only', 'write', 'publish', 'destructive'].includes(risk)) {
+    fail('INVALID_ARGUMENT', 'risk must be read_only, write, publish or destructive');
+  }
+  return risk;
+}
+
+function normalizePhase(value) {
+  const phase = value ?? 'single';
+  if (!['single', 'draft', 'publish', 'verify'].includes(phase)) {
+    fail('INVALID_ARGUMENT', 'phase must be single, draft, publish or verify');
+  }
+  return phase;
+}
+
+function validatePublicationForTask(task, publication, options = {}) {
+  const required = options.required !== false;
+  const requiresPublication = Boolean(
+    task.publish_required ||
+      task.phase === 'publish' ||
+      ['publish', 'destructive'].includes(task.risk)
+  );
+  if (task.phase === 'draft' && publication) {
+    fail(
+      'PUBLICATION_NOT_ALLOWED_IN_DRAFT',
+      'Draft phase must not submit publication evidence; publish in a separate publish task.',
+      { task_id: task.id, phase: task.phase }
+    );
+  }
+  if (!requiresPublication || !publication) {
+    if (requiresPublication && required) {
+      fail('PUBLICATION_EVIDENCE_REQUIRED', 'Structured publication evidence is required', {
+        task_id: task.id,
+        phase: task.phase ?? 'single',
+        publish_required: Boolean(task.publish_required)
+      });
+    }
+    return publication;
+  }
+  if (typeof publication !== 'object' || Array.isArray(publication)) {
+    fail('PUBLICATION_EVIDENCE_REQUIRED', 'Structured publication evidence is required', {
+      task_id: task.id,
+      phase: task.phase ?? 'single',
+      publish_required: Boolean(task.publish_required)
+    });
+  }
+  const missing = [];
+  const tool = publication.tool ?? publication.publish_tool;
+  const outcome = publication.result ?? publication.publish_result;
+  if (typeof tool !== 'string' || tool.trim() === '') missing.push('tool');
+  if (typeof outcome !== 'string' || outcome.trim() === '') missing.push('result');
+  const readback =
+    publication.readback && typeof publication.readback === 'object' && !Array.isArray(publication.readback)
+      ? publication.readback
+      : null;
+  if (!readback) missing.push('readback');
+  else {
+    const at = readback.readback_at ?? readback.readbackAt;
+    if (typeof at !== 'string' || !Number.isFinite(Date.parse(at))) missing.push('readback.readback_at');
+    if (Object.keys(readback).length === 0) missing.push('readback.evidence');
+  }
+  if (task.metadata?.product_id && readback) {
+    if (readback.productDescType === undefined && readback.product_desc_type === undefined) {
+      missing.push('readback.productDescType');
+    }
+    if (readback.isAiEdit === undefined && readback.is_ai_edit === undefined) {
+      missing.push('readback.isAiEdit');
+    }
+  }
+  if (missing.length > 0) {
+    fail('PUBLICATION_EVIDENCE_REQUIRED', 'Publication evidence is incomplete', {
+      task_id: task.id,
+      missing
+    });
+  }
+  return publication;
+}
+
 function validateTaskDelivery(store, taskId, artifacts, deliveryMetadata) {
   const task = store.getTask(taskId);
   if (!task) fail('TASK_NOT_FOUND', `Task '${taskId}' does not exist`);
@@ -487,6 +566,21 @@ export function buildTools(store) {
             min_images: { type: 'integer', minimum: 1, maximum: 50, default: 1 }
           }
         },
+        risk: {
+          type: 'string',
+          enum: ['read_only', 'write', 'publish', 'destructive'],
+          default: 'write'
+        },
+        phase: {
+          type: 'string',
+          enum: ['single', 'draft', 'publish', 'verify'],
+          default: 'single'
+        },
+        publish_required: { type: 'boolean', default: false },
+        approved_task_id: {
+          type: 'string',
+          description: 'For phase=publish: the approved draft task id.'
+        },
         idempotency_key: {
           type: 'string',
           description: 'Optional unique key. Re-submitting with the same key returns the existing task.'
@@ -510,6 +604,42 @@ export function buildTools(store) {
       const dueAt = parseDueAt(input.due_at);
       const metadata = readObject(input, 'metadata');
       const delivery = normalizeDelivery(readObject(input, 'delivery'));
+      const phase = normalizePhase(input.phase);
+      const risk = normalizeRisk(input.risk ?? (phase === 'publish' ? 'publish' : 'write'));
+      let publishRequired = readBoolean(input, 'publish_required');
+      if (['publish', 'destructive'].includes(risk)) publishRequired = true;
+      let approvedTaskId = readOptionalString(input, 'approved_task_id') ?? parentId ?? null;
+      if (phase === 'publish') {
+        if (!approvedTaskId) {
+          fail('INVALID_ARGUMENT', 'phase=publish requires approved_task_id or parent_id');
+        }
+        const approvedTask = store.getTask(approvedTaskId);
+        if (!approvedTask) {
+          fail('TASK_NOT_FOUND', `Approved draft task '${approvedTaskId}' does not exist`);
+        }
+        if (approvedTask.status !== 'approved') {
+          fail(
+            'PUBLISH_PARENT_NOT_APPROVED',
+            `Publish phase requires an approved parent task (status=${approvedTask.status}).`,
+            { approved_task_id: approvedTask.id, status: approvedTask.status }
+          );
+        }
+        if ((approvedTask.phase ?? 'single') !== 'draft') {
+          fail(
+            'PUBLISH_PARENT_NOT_APPROVED',
+            `Publish phase requires a draft-phase parent (phase=${approvedTask.phase ?? 'single'}).`,
+            { approved_task_id: approvedTask.id, phase: approvedTask.phase ?? 'single' }
+          );
+        }
+        approvedTaskId = approvedTask.id;
+        publishRequired = true;
+      }
+      if (phase === 'draft' && publishRequired) {
+        fail('INVALID_ARGUMENT', 'phase=draft cannot set publish_required=true');
+      }
+      if (risk === 'read_only' && publishRequired) {
+        fail('INVALID_ARGUMENT', 'read_only tasks cannot require publication');
+      }
       const idempotencyKey = readOptionalString(input, 'idempotency_key', 200);
       const actor = readOptionalString(input, 'actor') ?? 'opencode';
       const expertId = readOptionalString(input, 'expert_id');
@@ -649,6 +779,10 @@ export function buildTools(store) {
         idempotency_key: idempotencyKey,
         delivery_kind: delivery.kind,
         delivery_policy: delivery,
+        risk,
+        phase,
+        publish_required: publishRequired,
+        approved_task_id: approvedTaskId,
         actor
       });
 
@@ -675,7 +809,7 @@ export function buildTools(store) {
     name: 'accio_get_status',
     title: 'Get task status',
     description:
-      'Read task state. With task_id: returns one task with progress, lease and review state. Without task_id: returns queue counts, active workers, pending tasks and tasks awaiting review. wait_seconds long-polls until the task changes.',
+      'Read task state. With task_id: returns one task with progress, lease, blocked state and review state. Without task_id: returns queue counts, active workers, pending tasks and tasks awaiting review. wait_seconds long-polls until the task changes.',
     annotations: {
       title: 'Get task status',
       readOnlyHint: true,
@@ -942,6 +1076,11 @@ export function buildTools(store) {
         quality: {
           type: 'object',
           description: 'Optional quality assessment, for example {score, delivery_ok, checks}.'
+        },
+        review_phase: {
+          type: 'string',
+          enum: ['draft', 'pre_publish', 'post_publish', 'final'],
+          description: 'Review phase; publish tasks require post_publish.'
         }
       },
       required: ['task_id', 'verdict', 'reviewer']
@@ -962,7 +1101,8 @@ export function buildTools(store) {
         issues: readArray(input, 'issues'),
         evidence: readArray(input, 'evidence'),
         remediation: readArray(input, 'remediation'),
-        quality: readObject(input, 'quality')
+        quality: readObject(input, 'quality'),
+        review_phase: readOptionalString(input, 'review_phase')
       });
       return publicSummary({ ...result, task: result.task });
     }
@@ -1071,6 +1211,11 @@ export function buildTools(store) {
           description:
             'Required for video_frames delivery: frame_count and frames[{index,timestamp_seconds,file}].'
         },
+        publication: {
+          type: 'object',
+          description:
+            'Required for publish/destructive tasks: tool/publish_tool, result/publish_result and readback with readback_at.'
+        },
         evidence: {
           type: 'array',
           items: {
@@ -1086,13 +1231,18 @@ export function buildTools(store) {
       const taskId = readString(input, 'task_id', { required: true });
       const artifacts = readArtifacts(input);
       const deliveryMetadata = readObject(input, 'delivery_metadata');
-      validateTaskDelivery(store, taskId, artifacts, deliveryMetadata);
+      const publication = readObject(input, 'publication');
+      const { task } = validateTaskDelivery(store, taskId, artifacts, deliveryMetadata);
+      const validatedPublication = validatePublicationForTask(task, publication, {
+        required: false
+      });
       const result = store.recordFallbackResult({
         task_id: taskId,
         fallback_id: readString(input, 'fallback_id', { required: true }),
         summary: readString(input, 'summary', { required: true, maxLength: 8000 }),
         result: readOptionalString(input, 'result', MAX_RESULT_BYTES),
         artifacts,
+        publication: validatedPublication,
         evidence: readArray(input, 'evidence'),
         actor: readOptionalString(input, 'actor') ?? 'opencode'
       });
@@ -1579,6 +1729,163 @@ export function buildTools(store) {
   });
 
   tools.push({
+    name: 'accio_review_failure',
+    title: 'Review a failed or blocked task',
+    description:
+      'Record a rejected quality review for a failed, cancelled or blocked-pending task. Does not change the task status; enables remediation, governance lessons and blocked visibility.',
+    annotations: {
+      title: 'Review a failed or blocked task',
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: false,
+      openWorldHint: false
+    },
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        task_id: { type: 'string' },
+        reviewer: { type: 'string', default: 'opencode' },
+        comment: { type: 'string' },
+        checklist: { type: 'object' },
+        issues: {
+          type: 'array',
+          items: { anyOf: [{ type: 'string' }, { type: 'object' }] }
+        },
+        evidence: {
+          type: 'array',
+          items: { anyOf: [{ type: 'string' }, { type: 'object' }] }
+        },
+        remediation: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              action: { type: 'string' },
+              kind: { type: 'string' },
+              command: { type: 'string' },
+              target: { type: 'string' },
+              acceptance: { type: 'string' }
+            },
+            required: ['action']
+          }
+        },
+        quality: { type: 'object' }
+      },
+      required: ['task_id', 'comment']
+    },
+    handler(args) {
+      const input = asArgs(args);
+      const result = store.reviewFailure({
+        task_id: readString(input, 'task_id', { required: true }),
+        reviewer: readOptionalString(input, 'reviewer') ?? 'opencode',
+        comment: readString(input, 'comment', { required: true, maxLength: 8000 }),
+        checklist: readObject(input, 'checklist'),
+        issues: readArray(input, 'issues'),
+        evidence: readArray(input, 'evidence'),
+        remediation: readArray(input, 'remediation'),
+        quality: readObject(input, 'quality')
+      });
+      return publicSummary({ ...result, task_id: result.task.id, task: result.task });
+    }
+  });
+
+  tools.push({
+    name: 'accio_record_publication_verification',
+    title: 'Verify a publication',
+    description:
+      'After a publish task is approved/rejected, record independent publication verification with readback evidence. Rejected verification requires human reconciliation; task status is unchanged.',
+    annotations: {
+      title: 'Verify a publication',
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false
+    },
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        task_id: { type: 'string' },
+        verdict: { type: 'string', enum: ['verified', 'rejected'] },
+        reviewer: { type: 'string', default: 'opencode' },
+        comment: { type: 'string' },
+        readback: {
+          type: 'object',
+          description: 'Online readback, including readback_at and productDescType/isAiEdit for product tasks.'
+        },
+        evidence: {
+          type: 'array',
+          items: { anyOf: [{ type: 'string' }, { type: 'object' }] }
+        }
+      },
+      required: ['task_id', 'verdict', 'readback']
+    },
+    handler(args) {
+      const input = asArgs(args);
+      const readback = readObject(input, 'readback');
+      if (!readback) fail('INVALID_ARGUMENT', 'readback must be an object');
+      const at = readback.readback_at ?? readback.readbackAt;
+      if (typeof at !== 'string' || !Number.isFinite(Date.parse(at))) {
+        fail('INVALID_ARGUMENT', 'readback.readback_at must be an ISO timestamp');
+      }
+      const result = store.verifyPublication({
+        task_id: readString(input, 'task_id', { required: true }),
+        verdict: readString(input, 'verdict', { required: true }),
+        reviewer: readOptionalString(input, 'reviewer') ?? 'opencode',
+        comment: readOptionalString(input, 'comment'),
+        readback,
+        evidence: readArray(input, 'evidence')
+      });
+      return publicSummary({ ...result, task_id: result.task.id, task: result.task });
+    }
+  });
+
+  tools.push({
+    name: 'accio_report_checkpoint',
+    title: 'Report a process checkpoint',
+    description:
+      'Worker checkpoint for long or gated execution (for example JACC completeness or platform category checks). Records passed/blocked evidence and exposes blocked tasks; does not replace final review.',
+    annotations: {
+      title: 'Report a process checkpoint',
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: false,
+      openWorldHint: false
+    },
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        task_id: { type: 'string' },
+        claim_token: { type: 'string' },
+        checkpoint: { type: 'string' },
+        status: { type: 'string', enum: ['passed', 'blocked'], default: 'passed' },
+        message: { type: 'string' },
+        evidence: {
+          type: 'array',
+          items: { anyOf: [{ type: 'string' }, { type: 'object' }] }
+        },
+        details: { type: 'object' }
+      },
+      required: ['task_id', 'claim_token', 'checkpoint']
+    },
+    handler(args) {
+      const input = asArgs(args);
+      const result = store.reportCheckpoint({
+        task_id: readString(input, 'task_id', { required: true }),
+        claim_token: readString(input, 'claim_token', { required: true }),
+        checkpoint: readString(input, 'checkpoint', { required: true, maxLength: 200 }),
+        status: readOptionalString(input, 'status') ?? 'passed',
+        message: readOptionalString(input, 'message', 4000),
+        evidence: readArray(input, 'evidence'),
+        details: readObject(input, 'details')
+      });
+      return publicSummary(result);
+    }
+  });
+
+  tools.push({
     name: 'accio_list_tasks',
     title: 'List tasks',
     description:
@@ -1779,6 +2086,11 @@ export function buildTools(store) {
           type: 'object',
           description:
             'Required for video_frames delivery: frame_count and frames[{index,timestamp_seconds,file}]. Raw video artifacts are forbidden.'
+        },
+        publication: {
+          type: 'object',
+          description:
+            'Required for publish/destructive tasks: tool/publish_tool, result/publish_result and readback with readback_at (product tasks also require productDescType and isAiEdit).'
         }
       },
       required: ['task_id', 'claim_token', 'summary']
@@ -1791,11 +2103,13 @@ export function buildTools(store) {
       const result = readOptionalString(input, 'result', MAX_RESULT_BYTES);
       const artifacts = readArtifacts(input);
       const deliveryMetadata = readObject(input, 'delivery_metadata');
+      const publication = readObject(input, 'publication');
 
       if (resultSize(result, summary, artifacts) > MAX_RESULT_BYTES) {
         fail('PAYLOAD_TOO_LARGE', `Result exceeds ${MAX_RESULT_BYTES} bytes`);
       }
-      validateTaskDelivery(store, taskId, artifacts, deliveryMetadata);
+      const { task } = validateTaskDelivery(store, taskId, artifacts, deliveryMetadata);
+      const validatedPublication = validatePublicationForTask(task, publication);
 
       const submitted = store.submitResult({
         task_id: taskId,
@@ -1803,7 +2117,8 @@ export function buildTools(store) {
         summary,
         result,
         artifacts,
-        delivery_metadata: deliveryMetadata
+        delivery_metadata: deliveryMetadata,
+        publication: validatedPublication
       });
 
       return publicSummary({
@@ -1866,6 +2181,11 @@ export function buildTools(store) {
           description:
             'Required for video_frames delivery: frame_count and frames[{index,timestamp_seconds,file}]. Raw video artifacts are forbidden.'
         },
+        publication: {
+          type: 'object',
+          description:
+            'Required for publish/destructive tasks: tool/publish_tool, result/publish_result and readback with readback_at.'
+        },
         claim_token: {
           type: 'string',
           description:
@@ -1891,11 +2211,15 @@ export function buildTools(store) {
       const result = readOptionalString(input, 'result', MAX_RESULT_BYTES);
       const artifacts = readArtifacts(input);
       const deliveryMetadata = readObject(input, 'delivery_metadata');
+      const publication = readObject(input, 'publication');
 
       if (resultSize(result, summary, artifacts) > MAX_RESULT_BYTES) {
         fail('PAYLOAD_TOO_LARGE', `Result exceeds ${MAX_RESULT_BYTES} bytes`);
       }
-      validateTaskDelivery(store, taskId, artifacts, deliveryMetadata);
+      const { task } = validateTaskDelivery(store, taskId, artifacts, deliveryMetadata);
+      const validatedPublication = validatePublicationForTask(task, publication, {
+        required: false
+      });
 
       const late = store.submitLateResult({
         task_id: taskId,
@@ -1903,6 +2227,7 @@ export function buildTools(store) {
         result,
         artifacts,
         delivery_metadata: deliveryMetadata,
+        publication: validatedPublication,
         claim_token: readOptionalString(input, 'claim_token'),
         actor: readOptionalString(input, 'actor'),
         reason: readOptionalString(input, 'reason')

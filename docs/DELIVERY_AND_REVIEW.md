@@ -1,7 +1,8 @@
 # Delivery, review, fallback and governance
 
-This document covers the 1.2.1 delivery/review extensions. Existing tools are unchanged; the
-new tools are additive (20 tools total).
+This document covers the delivery/review extensions from 1.2.1 and the two-phase publication
+lifecycle added in 1.2.2. Existing tools are unchanged; the new tools are additive (23 tools
+total).
 
 ## Delivery policy
 
@@ -102,7 +103,110 @@ both `issues` and executable `remediation`:
 `other`. A rejected review without issues or remediation returns
 `REVIEW_REMEDIATION_REQUIRED`. The review is returned by `accio_get_result` as
 `task.review.issues`, `task.review.evidence`, `task.review.remediation` and
-`task.review.quality`.
+`task.review.quality`. `task.review.phase` records which gate was reviewed.
+
+## Two-phase publication
+
+For irreversible actions such as `product_submit_draft`, never combine "generate the draft"
+and "publish it" in one task.
+
+### Phase A: draft
+
+```json
+{
+  "title": "Generate product draft for 1600208293494",
+  "phase": "draft",
+  "risk": "write",
+  "metadata": { "product_id": "1600208293494" }
+}
+```
+
+The worker optimizes and reads back the draft but must not publish. Submitting publication
+evidence in this phase returns `PUBLICATION_NOT_ALLOWED_IN_DRAFT`. Review with
+`review_phase: "draft"` (or `pre_publish`). Approval means "the draft is safe to publish",
+not "the product is live".
+
+### Phase B: publish
+
+```json
+{
+  "title": "Publish approved draft for 1600208293494",
+  "phase": "publish",
+  "approved_task_id": "task_...",
+  "metadata": { "product_id": "1600208293494" }
+}
+```
+
+The bridge rejects the task unless the draft is `approved` (`PUBLISH_PARENT_NOT_APPROVED`).
+`accio_submit_result` must include:
+
+```json
+{
+  "publication": {
+    "tool": "product_submit_draft",
+    "result": "success",
+    "readback": {
+      "readback_at": "2026-12-13T10:00:00.000Z",
+      "productDescType": 5,
+      "isAiEdit": true,
+      "status": "published"
+    }
+  }
+}
+```
+
+Missing or incomplete evidence returns `PUBLICATION_EVIDENCE_REQUIRED` and names the missing
+fields. Publication reviews must use `review_phase: "post_publish"`.
+
+### Independent verification
+
+After the publish review, record an independent online readback:
+
+```json
+{
+  "task_id": "task_...",
+  "verdict": "verified",
+  "readback": {
+    "readback_at": "2026-12-13T10:05:00.000Z",
+    "productDescType": 5,
+    "isAiEdit": true,
+    "status": "published"
+  },
+  "evidence": ["product detail URL or screenshot"]
+}
+```
+
+The task status stays `approved`. A `rejected` verification writes
+`reconciliation.required=true`; do not retry the same product automatically. Resolve the
+mismatch manually and record the outcome.
+
+Recurring automation ignores approved publish tasks that lack a `verified` publication
+(`PUBLICATION_NOT_VERIFIED`), so "draft approved but never published" cannot justify
+automation.
+
+## Failure review and checkpoints
+
+Tasks that fail before `submitted` cannot use `accio_review_task`. Use
+`accio_review_failure` on a `failed`/`cancelled` task (or a `pending` task with an error) to
+record issues and remediation. It keeps the task status but enables governance lessons and
+preserves `blocked_reason`.
+
+Long-running workers can call `accio_report_checkpoint`:
+
+```json
+{
+  "task_id": "task_...",
+  "claim_token": "...",
+  "checkpoint": "pre_publish_gate",
+  "status": "blocked",
+  "message": "productSellingPoint and detailImage were not returned",
+  "evidence": ["work/draft-readback.json"]
+}
+```
+
+`blocked` tasks appear as `blocked: true` with `blocked_reason` in `accio_get_status`,
+`accio_list_tasks` and the queue summary. This prevents a stuck retry from being mistaken
+for a normal pending task. Use `status: "passed"` to clear the block.
 
 ## Fallback gate
 
@@ -152,6 +256,7 @@ After a rejected review, call `accio_record_lesson`:
 It appends a JSONL lesson to `governance/lessons.jsonl`, a bullet to
 `governance/CONSTRAINTS.md`, a row to `governance/REGRESSION.md`, and a
 `governance_lesson` event on the task. The lesson links the task id and rejected-review
-event id. Repeating the same call is idempotent.
+event id. Repeating the same call is idempotent. Lessons from `accio_review_failure` use
+`source: "failure_review"`; normal rejected reviews use `source: "rejected_review"`.
 
 `ACCIO_BRIDGE_GOVERNANCE_DIR` overrides the governance directory (used by tests).

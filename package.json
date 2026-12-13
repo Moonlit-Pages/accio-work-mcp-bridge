@@ -1,6 +1,6 @@
 {
   "name": "accio-work-mcp-bridge",
-  "version": "1.2.1",
+  "version": "1.2.2",
   "description": "A local MCP task bridge between Accio Work (worker) and OpenCode / Codex (orchestrator).",
   "type": "module",
   "bin": {
@@ -12,7 +12,7 @@
   },
   "scripts": {
     "start": "node src/server.js",
-    "test": "node --disable-warning=ExperimentalWarning --test test/bridge.test.mjs test/dispatch.test.mjs test/experts.test.mjs test/teams.test.mjs test/recovery.test.mjs test/delivery-e2e.test.mjs test/automation.test.mjs",
+    "test": "node --disable-warning=ExperimentalWarning --test test/bridge.test.mjs test/dispatch.test.mjs test/experts.test.mjs test/teams.test.mjs test/recovery.test.mjs test/delivery-e2e.test.mjs test/automation.test.mjs test/publication.test.mjs",
     "demo": "node scripts/demo.mjs",
     "doctor": "node src/cli.js doctor",
     "config": "node scripts/print-config.mjs"

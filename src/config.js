@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-export const VERSION = '1.2.1';
+export const VERSION = '1.2.2';
 export const SERVER_NAME = 'accio-work-bridge';
 export const DEFAULT_LEASE_SECONDS = 30 * 60;
 export const MIN_LEASE_SECONDS = 30;

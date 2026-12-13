@@ -139,6 +139,26 @@ export function analyzePattern({ tasks, userId, patternKey }) {
     });
   }
 
+  const unverifiedPublications = lastThree.filter(
+    (task) =>
+      task.review?.status === 'approved' &&
+      (task.publish_required || task.phase === 'publish') &&
+      task.verification?.status !== 'verified'
+  );
+  if (unverifiedPublications.length > 0) {
+    blockers.push({
+      code: 'PUBLICATION_NOT_VERIFIED',
+      message:
+        'Publish tasks must have independent publication verification before they can justify automation.',
+      evidence: unverifiedPublications.map((task) => ({
+        task_id: task.id,
+        reviewed_at: task.review.reviewed_at,
+        publication: task.publication ?? null,
+        verification: task.verification ?? null
+      }))
+    });
+  }
+
   const latest = reviews[0] ?? filtered[0] ?? null;
   const lastThreeEvidence = lastThree.map((task) => ({
     task_id: task.id,
@@ -158,7 +178,7 @@ export function analyzePattern({ tasks, userId, patternKey }) {
     review_count: reviews.length,
     last_reviews: lastThreeEvidence,
     evidence: {
-      rule: `last ${STABLE_APPROVALS} reviews approved; no fallback; no open remediation; no repeated errors`,
+      rule: `last ${STABLE_APPROVALS} reviews approved; publish tasks independently verified; no fallback; no open remediation; no repeated errors`,
       last_reviews: lastThreeEvidence,
       latest_task_id: latest?.id ?? null,
       latest_skill:

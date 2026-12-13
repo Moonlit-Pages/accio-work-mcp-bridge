@@ -82,6 +82,32 @@ stateDiagram-v2
 
 被驳回是正常结果。编排方应使用 `parent_id` 创建返工任务，并把审核发现写进任务书。
 
+### 两阶段发布
+
+`product_submit_draft` 等不可逆动作拆成两个任务：
+
+```mermaid
+stateDiagram-v2
+  [*] --> draft: accio_submit_task（phase=draft）
+  draft --> draft_submitted: accio_submit_result（不携带发布证据）
+  draft_submitted --> draft_approved: accio_review_task（review_phase=draft）
+  draft_approved --> publish: accio_submit_task（phase=publish, approved_task_id）
+  publish --> publish_submitted: accio_submit_result（必须提供发布证据）
+  publish_submitted --> publish_approved: accio_review_task（review_phase=post_publish）
+  publish_approved --> verified: accio_record_publication_verification
+  publish_approved --> reconciliation: 发布验证被驳回
+```
+
+- `phase=draft` 不得提交发布证据（`PUBLICATION_NOT_ALLOWED_IN_DRAFT`）。
+- `phase=publish` 必须引用已批准的草稿任务（`PUBLISH_PARENT_NOT_APPROVED`），并提交结构化
+  `publication` 证据（`PUBLICATION_EVIDENCE_REQUIRED`）：工具、结果，以及带 `readback_at`
+  的线上回读；商品任务还需 `productDescType` 和 `isAiEdit`。
+- 发布任务审核使用 `review_phase=post_publish`；草稿审核使用 `draft` 或 `pre_publish`。
+- 发布验证在审核通过后单独记录，不重开任务。验证被驳回会写入
+  `reconciliation.required=true`，同一商品不得自动重试。
+- `pending` 且带错误的任务，或最后检查点为 `blocked` 的任务，都会返回
+  `blocked: true` 和 `blocked_reason`，不再被当作普通排队任务。
+
 ## 工具一览
 
 原始设计的 8 个核心工具：
@@ -102,6 +128,9 @@ stateDiagram-v2
 | 工具 | 调用方 | 作用 |
 | --- | --- | --- |
 | `accio_review_task` | OpenCode / Codex | 记录独立审核结论、检查清单、问题、证据和可执行整改。 |
+| `accio_review_failure` | OpenCode / Codex | 对失败、取消或阻塞待处理任务记录驳回审核；不重开任务，但可进入整改和治理闭环。 |
+| `accio_record_publication_verification` | OpenCode / Codex | 发布任务审核后记录独立线上回读；验证被驳回时要求人工对账。 |
+| `accio_report_checkpoint` | Accio Work | 记录过程检查点（`passed`/`blocked`），例如 JACC 发布前完整性闸门；阻塞任务会在状态和队列中显式可见。 |
 | `accio_submit_late_result` | Accio Work / OpenCode | 在已取消/失败任务上补录业务结果，不重开任务；支持原 token 或带审计的手工对账。 |
 | `accio_request_fallback` | OpenCode | 仅在拒绝/失败交付、已尝试整改且有证据后，授权 OpenCode 兜底。 |
 | `accio_record_fallback_result` | OpenCode | 记录已授权的兜底结果并交回 Accio；不改变原任务状态。 |
@@ -199,7 +228,7 @@ node src/cli.js experts sync # 同步当前 Accio 空间已安装专家
    ACCIO_BRIDGE_HOME=C:\Users\you\.accio-work-bridge
    ```
 
-6. 保存并执行连接测试，应显示 **20 个工具**。
+6. 保存并执行连接测试，应显示 **23 个工具**。
 
 **方式 B：本地 Gateway 脚本（尽力而为）**
 

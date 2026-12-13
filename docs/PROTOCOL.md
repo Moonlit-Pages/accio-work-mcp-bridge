@@ -16,7 +16,7 @@ The server implements MCP over stdio using newline-delimited JSON-RPC 2.0. It is
 | `initialize` | Returns protocol version, capabilities, server info and usage instructions. |
 | `notifications/initialized` | No response. |
 | `ping` | Returns `{}`. |
-| `tools/list` | Returns all 20 tools with JSON Schemas. |
+| `tools/list` | Returns all 23 tools with JSON Schemas. |
 | `tools/call` | Executes a tool. Business failures are returned as `isError: true` with a JSON text payload. |
 | `resources/list` | Empty list. |
 | `resources/templates/list` | Empty list. |
@@ -70,6 +70,12 @@ Business errors are normal MCP tool results:
 | `AUTOMATION_CREATION_EXISTS_FAILED` | Existing creation record is failed/partial; not reported as success. |
 | `AUTOMATION_NOT_FOUND` | Unknown automation creation id. |
 | `REVIEW_NOT_ALLOWED` | Review on a task that is not `submitted`. |
+| `PUBLISH_PARENT_NOT_APPROVED` | `phase=publish` references a draft task that is not `approved`. |
+| `PUBLICATION_EVIDENCE_REQUIRED` | A publish/destructive task is missing structured publication evidence or readback fields. |
+| `PUBLICATION_NOT_ALLOWED_IN_DRAFT` | A `phase=draft` task tried to submit publication evidence. |
+| `REVIEW_FAILURE_NOT_ALLOWED` | Failure review on a task that is not failed/cancelled or blocked-pending. |
+| `VERIFICATION_NOT_ALLOWED` | Publication verification on a task that is not an approved/rejected publish task. |
+| `VERIFICATION_ALREADY_RECORDED` | A different publication verification already exists. |
 | `SELF_REVIEW_FORBIDDEN` | Reviewer equals the claiming worker. |
 | `BRIDGE_BUSY` | SQLite still busy after the timeout; retry. |
 | `PAYLOAD_TOO_LARGE` | Result or brief exceeds `ACCIO_BRIDGE_MAX_RESULT_BYTES`. |
@@ -100,6 +106,17 @@ A failed dispatch does not fail task creation; the periodic automation remains t
 
 Optional `delivery` policy: `{kind: "text"|"images"|"video_frames", frame_count, frame_format, metadata_required, min_images}`. The default is `text`. For `video_frames`, at least `frame_count` extracted images and `delivery_metadata` are required; raw video artifacts are rejected.
 
+Optional execution policy:
+
+- `risk`: `read_only` | `write` | `publish` | `destructive` (default `write`).
+- `phase`: `single` | `draft` | `publish` | `verify` (default `single`).
+- `publish_required`: boolean. `publish`/`destructive` risk forces it to true.
+- `approved_task_id`: for `phase=publish`, the approved draft task. `parent_id` is used as a fallback.
+
+`phase=publish` requires an approved parent (`PUBLISH_PARENT_NOT_APPROVED`), forces
+`publish_required=true`, and stores `approved_task_id`. `phase=draft` may not set
+`publish_required=true`. `read_only` tasks may not require publication.
+
 ### `accio_resolve_expert`
 
 Required: `query` (task title plus goal, platform, artifact and constraints). Optional:
@@ -121,9 +138,11 @@ require session dispatch; gateway mode rejects them.
 
 ### `accio_get_status`
 
-With `task_id`: returns the task, lease countdown, progress, review state and optionally the last 50 events.
+With `task_id`: returns the task, lease countdown, progress, `blocked`/`blocked_reason`, `checkpoint`, review state and optionally the last 50 events.
 
-Without `task_id`: returns queue counts, `late_results`, `fallbacks`, active workers, up to 10 pending tasks, up to 10 tasks awaiting review and the age of the oldest pending task.
+Without `task_id`: returns queue counts, `blocked` count, `late_results`, `fallbacks`, active workers, up to 10 pending tasks, up to 10 tasks awaiting review and the age of the oldest pending task.
+
+A task is `blocked: true` when its last checkpoint is `blocked`, or when it is `pending` with an error (for example after a retryable failure). Blocked tasks stay claimable but are visible as abnormal in status and queue summaries.
 
 `wait_seconds` (0–110) long-polls until `updated_at` changes. Use it instead of a busy loop.
 
@@ -176,13 +195,34 @@ Moves `claimed` to `running`, stores the latest progress, renews the lease and a
 
 ### `accio_submit_result`
 
-Required: `task_id`, `claim_token`, `summary`. Optional: `result` (markdown), `artifacts` (array of strings or objects), `delivery_metadata` (object).
+Required: `task_id`, `claim_token`, `summary`. Optional: `result` (markdown), `artifacts` (array of strings or objects), `delivery_metadata` (object), `publication` (object).
 
 Artifact objects may contain `name`, `path`, `url`, `description`, `mime_type`, `bytes`.
 
 Before the state change, the bridge validates the artifacts against the task `delivery` policy. Raw video artifacts return `DELIVERY_POLICY_VIOLATION` with `VIDEO_ARTIFACT_FORBIDDEN`. For `video_frames`, `delivery_metadata` must contain `frame_count` and `frames[{index,timestamp_seconds,file}]`, and each `file` must match a delivered image.
 
-Sets status `submitted`, `review_status` `pending`, progress 100, clears the claim token and lease, and appends a `submitted` event. If the lease had already expired but the token still matched, the response includes `lease_expired: true`.
+Publish tasks (`publish_required=true` or `phase=publish`) must include structured
+`publication` evidence, otherwise `PUBLICATION_EVIDENCE_REQUIRED`:
+
+```json
+{
+  "tool": "product_submit_draft",
+  "result": "success",
+  "readback": {
+    "readback_at": "2026-12-13T10:00:00.000Z",
+    "productDescType": 5,
+    "isAiEdit": true,
+    "status": "published"
+  }
+}
+```
+
+`tool` (or `publish_tool`), `result` (or `publish_result`) and `readback.readback_at` are
+required. When `metadata.product_id` is set, `readback.productDescType` and
+`readback.isAiEdit` are also required. A `phase=draft` task must not submit publication
+evidence (`PUBLICATION_NOT_ALLOWED_IN_DRAFT`).
+
+Sets status `submitted`, `review_status` `pending`, progress 100, clears the claim token and lease, stores `publication`, and appends a `submitted` event. If the lease had already expired but the token still matched, the response includes `lease_expired: true`.
 
 ### `accio_submit_late_result`
 
@@ -200,9 +240,44 @@ Required: `task_id`, `claim_token`, `error`. Optional: `retryable` (default fals
 
 ### `accio_review_task`
 
-Required: `task_id`, `verdict` (`approved` | `rejected`), `reviewer`. Optional: `comment`, `checklist` (object), `issues` (array), `evidence` (array), `remediation` (array of executable actions), `quality` (object).
+Required: `task_id`, `verdict` (`approved` | `rejected`), `reviewer`. Optional: `comment`, `checklist` (object), `issues` (array), `evidence` (array), `remediation` (array of executable actions), `quality` (object), `review_phase` (`draft` | `pre_publish` | `post_publish` | `final`).
 
-Requires status `submitted`. Rejects self-review. `comment`, at least one `issues` item and at least one `remediation` action are required for `rejected`; otherwise `REVIEW_REMEDIATION_REQUIRED`. Sets `review_status`, `reviewer`, `review_comment`, `review_checklist`, structured review fields, `reviewed_at`, `finished_at` and appends the verdict event.
+Requires status `submitted`. Rejects self-review. `comment`, at least one `issues` item and at least one `remediation` action are required for `rejected`; otherwise `REVIEW_REMEDIATION_REQUIRED`.
+
+Review phase defaults: `phase=draft` → `draft`; publish tasks → `post_publish`; other tasks → `final`. Draft tasks accept `draft`/`pre_publish`; publish tasks accept only `post_publish`; other tasks accept `final`/`post_publish`. A publish task without stored publication evidence cannot be reviewed (`PUBLICATION_EVIDENCE_REQUIRED`). Sets `review_status`, `reviewer`, `review_comment`, `review_checklist`, structured review fields, `review_phase`, `reviewed_at`, `finished_at` and appends the verdict event.
+
+### `accio_review_failure`
+
+Required: `task_id`, `comment`. Optional: `reviewer`, `checklist`, `issues`, `evidence`,
+`remediation`, `quality`.
+
+Records a rejected quality review on a `failed`/`cancelled` task, or on a `pending` task
+with an error. The task status is unchanged; `review_status` becomes `rejected`,
+`review_phase` becomes `failure`, and `blocked_reason` is preserved. Issues and executable
+remediation are required. This enables governance lessons and remediation tracking for
+deliveries that never reached `submitted`.
+
+### `accio_record_publication_verification`
+
+Required: `task_id`, `verdict` (`verified` | `rejected`), `readback` (object with
+`readback_at`). Optional: `reviewer`, `comment`, `evidence`.
+
+Allowed only on an approved/rejected publish task with publication evidence. Records
+`verification` (`status`, reviewer, comment, evidence, readback, verified_at) and appends
+`publication_verified` or `publication_verification_rejected`. The task status is unchanged.
+A rejected verification writes `reconciliation.required=true` and must not trigger an
+automatic retry of the same product. The same payload is idempotent; a different one returns
+`VERIFICATION_ALREADY_RECORDED`.
+
+### `accio_report_checkpoint`
+
+Required: `task_id`, `claim_token`, `checkpoint`. Optional: `status` (`passed` | `blocked`),
+`message`, `evidence`, `details`.
+
+Records `last_checkpoint`, `last_checkpoint_status`, `last_checkpoint_at` and a `checkpoint`
+event. `blocked` sets `blocked_reason` and exposes the task as blocked in status/queue views;
+`passed` clears it. Checkpoints describe execution gates (for example JACC completeness or
+platform category checks) and do not replace final review.
 
 ### `accio_request_fallback`
 
@@ -249,10 +324,11 @@ Required: `user_id`, `pattern_key`. Optional: `schedule`, `heartbeat` (`auto` | 
 `agent_id`, `actor`.
 
 Requires the stability gate: last 3 reviews approved, no fallback, no open remediation, no
-repeated errors. Creates the Accio scheduled task, `heartbeat` only for recurring schedules,
-and skill/plugin when requested or discovered. One record per `(user_id, pattern_key)`;
-repeat calls return the existing record. Failures are recorded and returned as errors, never
-as success.
+repeated errors. Approved publish tasks additionally require a `verified` publication
+verification (`PUBLICATION_NOT_VERIFIED`). Creates the Accio scheduled task, `heartbeat` only
+for recurring schedules, and skill/plugin when requested or discovered. One record per
+`(user_id, pattern_key)`; repeat calls return the existing record. Failures are recorded and
+returned as errors, never as success.
 
 ### `accio_list_automation_creations`
 
@@ -272,7 +348,7 @@ Returns version, absolute database path, file size, counts, process id, Node ver
 
 ## Event types
 
-`created`, `claimed`, `progress`, `submitted`, `approved`, `rejected`, `failed`, `retry_scheduled`, `cancelled`, `lease_expired`, `late_result`, `fallback_authorized`, `fallback_completed`, `governance_lesson`, `automation_created`, `automation_partial`, `automation_failed`.
+`created`, `claimed`, `progress`, `checkpoint`, `submitted`, `approved`, `rejected`, `failure_review`, `failed`, `retry_scheduled`, `cancelled`, `lease_expired`, `late_result`, `fallback_authorized`, `fallback_completed`, `governance_lesson`, `publication_verified`, `publication_verification_rejected`, `automation_created`, `automation_partial`, `automation_failed`.
 
 Events are returned oldest first and include `id`, `task_id`, `type`, `actor`, `message`, `data` and `at`.
 
