@@ -380,6 +380,30 @@ test('publication verification records readback and rejection requires reconcili
     assert.equal(rejected.payload.reconciliation.required, true);
     assert.equal(rejected.payload.task.reconciliation.required, true);
 
+    const blockedRetry = await client.call('accio_submit_task', {
+      title: 'Retry the same product while reconciliation is open',
+      instructions: 'Publish.',
+      phase: 'publish',
+      approved_task_id: secondDraft,
+      metadata: { product_id: '1600208293494' }
+    });
+    assert.equal(blockedRetry.isError, true);
+    assert.equal(blockedRetry.payload.error.code, 'RECONCILIATION_REQUIRED');
+    assert.equal(blockedRetry.payload.error.details.product_id, '1600208293494');
+    assert.equal(
+      blockedRetry.payload.error.details.reconciliation_task_id,
+      secondTask
+    );
+
+    const otherProduct = await client.call('accio_submit_task', {
+      title: 'Publish a different product',
+      instructions: 'Publish.',
+      phase: 'publish',
+      approved_task_id: secondDraft,
+      metadata: { product_id: '1600208299999' }
+    });
+    assert.equal(otherProduct.isError, false, JSON.stringify(otherProduct.payload));
+
     const nonPublish = await createTask(client, {
       title: 'Text task',
       instructions: 'Write text.'

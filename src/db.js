@@ -514,6 +514,27 @@ export class BridgeStore {
       .reverse();
   }
 
+  findOpenReconciliation(productId) {
+    if (productId === null || productId === undefined || productId === '') return null;
+    const rows = this.db
+      .prepare(
+        `SELECT id, metadata, reconciliation_json FROM tasks
+         WHERE reconciliation_json IS NOT NULL`
+      )
+      .all();
+    for (const row of rows) {
+      const reconciliation = parseJson(row.reconciliation_json, null);
+      const metadata = parseJson(row.metadata, {});
+      if (
+        reconciliation?.required === true &&
+        String(metadata?.product_id ?? '') === String(productId)
+      ) {
+        return { task_id: row.id, reconciliation };
+      }
+    }
+    return null;
+  }
+
   createTask(input) {
     const now = nowMs();
     const id = input.id ?? newTaskId();
@@ -563,6 +584,21 @@ export class BridgeStore {
       }
       if ((input.risk ?? 'write') === 'read_only' && publishRequired) {
         fail('INVALID_ARGUMENT', 'read_only tasks cannot require publication');
+      }
+      if (phase === 'publish') {
+        const productId = input.metadata?.product_id;
+        const open = this.findOpenReconciliation(productId);
+        if (open) {
+          fail(
+            'RECONCILIATION_REQUIRED',
+            `Product '${productId}' has an open publication reconciliation; resolve it before retrying.`,
+            {
+              product_id: String(productId),
+              reconciliation_task_id: open.task_id,
+              reconciliation: open.reconciliation
+            }
+          );
+        }
       }
 
       this.db

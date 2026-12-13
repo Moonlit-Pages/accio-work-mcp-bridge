@@ -73,6 +73,7 @@ Business errors are normal MCP tool results:
 | `PUBLISH_PARENT_NOT_APPROVED` | `phase=publish` references a draft task that is not `approved`. |
 | `PUBLICATION_EVIDENCE_REQUIRED` | A publish/destructive task is missing structured publication evidence or readback fields. |
 | `PUBLICATION_NOT_ALLOWED_IN_DRAFT` | A `phase=draft` task tried to submit publication evidence. |
+| `RECONCILIATION_REQUIRED` | A publish task for the same product is blocked by an open publication reconciliation. |
 | `REVIEW_FAILURE_NOT_ALLOWED` | Failure review on a task that is not failed/cancelled or blocked-pending. |
 | `VERIFICATION_NOT_ALLOWED` | Publication verification on a task that is not an approved/rejected publish task. |
 | `VERIFICATION_ALREADY_RECORDED` | A different publication verification already exists. |
@@ -267,7 +268,8 @@ Allowed only on an approved/rejected publish task with publication evidence. Rec
 `publication_verified` or `publication_verification_rejected`. The task status is unchanged.
 A rejected verification writes `reconciliation.required=true` and must not trigger an
 automatic retry of the same product. The same payload is idempotent; a different one returns
-`VERIFICATION_ALREADY_RECORDED`.
+`VERIFICATION_ALREADY_RECORDED`. Creating a new publish task with the same
+`metadata.product_id` while reconciliation is open returns `RECONCILIATION_REQUIRED`.
 
 ### `accio_report_checkpoint`
 

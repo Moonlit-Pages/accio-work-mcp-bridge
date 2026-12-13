@@ -19,8 +19,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `review_phase` for `accio_review_task` (`draft`, `pre_publish`, `post_publish`, `final`)
   with per-phase validation, so draft approval and live publication approval are distinct.
 - `accio_record_publication_verification`: independent online readback after a publish
-  review. A rejected verification sets `reconciliation.required=true` and forbids automatic
-  retry of the same product.
+  review. A rejected verification sets `reconciliation.required=true`; creating another
+  publish task for the same product returns `RECONCILIATION_REQUIRED` until it is resolved.
 - `accio_review_failure`: rejected quality review for failed, cancelled or blocked-pending
   tasks. Keeps the task status but enables remediation, governance lessons and
   `source: "failure_review"`.

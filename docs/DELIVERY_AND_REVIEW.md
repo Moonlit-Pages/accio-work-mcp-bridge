@@ -178,7 +178,8 @@ After the publish review, record an independent online readback:
 
 The task status stays `approved`. A `rejected` verification writes
 `reconciliation.required=true`; do not retry the same product automatically. Resolve the
-mismatch manually and record the outcome.
+mismatch manually and record the outcome. While reconciliation is open, creating another
+publish task with the same `metadata.product_id` returns `RECONCILIATION_REQUIRED`.
 
 Recurring automation ignores approved publish tasks that lack a `verified` publication
 (`PUBLICATION_NOT_VERIFIED`), so "draft approved but never published" cannot justify
