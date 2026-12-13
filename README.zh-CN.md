@@ -189,7 +189,7 @@ node scripts/register-accio.mjs
 
 ### 3. 创建 Accio 定时任务
 
-Accio 自动化会话不会把自定义 MCP 工具直接暴露为 `accio_*` 工具名，而是通过 Host 工具 `mcp_call`（`action: "search"` / `action: "mcp"`）访问。这一点已用 Accio 的自动化工具白名单验证，详见 [docs/ACCIO_INTERFACE_INVESTIGATION.md](docs/ACCIO_INTERFACE_INVESTIGATION.md)。
+Accio 的自动化工具白名单提供 Host 工具 `mcp_call` 用于 MCP 发现与执行。因此提示词通过 `mcp_call`（`action: "search"` / `action: "mcp"`）访问桥。证据见 [docs/ACCIO_INTERFACE_INVESTIGATION.md](docs/ACCIO_INTERFACE_INVESTIGATION.md)。
 
 在 Accio Work 新建一个周期任务，提示词直接复制：
 

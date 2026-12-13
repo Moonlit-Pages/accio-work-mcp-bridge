@@ -189,7 +189,7 @@ Full walkthrough: [docs/ACCIO_SETUP.md](docs/ACCIO_SETUP.md).
 
 ### 3. Create the scheduled worker task
 
-Accio automation sessions do not expose custom MCP tools under their own names. The prompt therefore uses the Host tool `mcp_call` with `action: "search"` / `action: "mcp"` to reach the bridge. This is verified against Accio's automation tool whitelist (see [docs/ACCIO_INTERFACE_INVESTIGATION.md](docs/ACCIO_INTERFACE_INVESTIGATION.md)).
+Accio's automation tool whitelist exposes the Host tool `mcp_call` for MCP discovery and execution. The prompt therefore uses `mcp_call` with `action: "search"` / `action: "mcp"` to reach the bridge. See [docs/ACCIO_INTERFACE_INVESTIGATION.md](docs/ACCIO_INTERFACE_INVESTIGATION.md) for the evidence.
 
 In Accio Work, create a recurring task with the prompt from:
 
