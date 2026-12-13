@@ -1,8 +1,8 @@
 # Delivery, review, fallback and governance
 
-This document covers the delivery/review extensions from 1.2.1 and the two-phase publication
-lifecycle added in 1.2.2. Existing tools are unchanged; the new tools are additive (23 tools
-total).
+This document covers the delivery/review extensions from 1.2.1, the two-phase publication
+lifecycle added in 1.2.2, and execution reports added in 1.2.3. Existing tools are unchanged;
+the new tools are additive (24 tools total).
 
 ## Delivery policy
 
@@ -208,6 +208,53 @@ Long-running workers can call `accio_report_checkpoint`:
 `blocked` tasks appear as `blocked: true` with `blocked_reason` in `accio_get_status`,
 `accio_list_tasks` and the queue summary. This prevents a stuck retry from being mistaken
 for a normal pending task. Use `status: "passed"` to clear the block.
+
+## Execution reports
+
+Every successful submission carries an execution report describing what actually ran. Workers
+can append items during the run and/or include them in the final submission:
+
+```json
+{
+  "execution_report": {
+    "items": [
+      {
+        "type": "skill",
+        "name": "JACC国际站商品诊断优化",
+        "started_at": "2026-12-13T10:00:00.000Z",
+        "finished_at": "2026-12-13T10:04:00.000Z",
+        "status": "success",
+        "params_summary": { "product_id": "1600208293494" }
+      },
+      {
+        "type": "tool",
+        "name": "product_submit_draft",
+        "status": "success",
+        "params_summary": { "product_id": "1600208293494" }
+      }
+    ]
+  }
+}
+```
+
+Rules:
+
+- `type` is `tool`, `plugin`, `skill`, `mcp`, `cli` or `other`.
+- `status` is `success`, `failed`, `skipped` or `unknown`.
+- `name` is required; timestamps default to the claim and report time when omitted.
+- `params_summary` records only the parameters needed to explain the call. Token, cookie,
+  key, credential and authorization values become `[REDACTED]`; long hex strings, JWTs and
+  `Bearer` values are scrubbed from names and errors.
+- `accio_report_execution` appends items during execution; `accio_submit_result` merges the
+  final items (by `id`) and finalizes the report.
+- `accio_get_status` returns `execution_report`; the queue summary returns
+  `execution_reports` counters. A submission without items stores `reported: false` with a
+  note instead of silently omitting the report.
+- Old tasks without an execution report return `execution_report: null` and count as
+  `missing` in the queue summary.
+
+OpenCode should read the report before approving: unexpected or failed items are review
+evidence, and repeated failed tool/skill items are candidates for optimization.
 
 ## Fallback gate
 

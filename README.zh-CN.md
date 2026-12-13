@@ -108,6 +108,39 @@ stateDiagram-v2
 - `pending` 且带错误的任务，或最后检查点为 `blocked` 的任务，都会返回
   `blocked: true` 和 `blocked_reason`，不再被当作普通排队任务。
 
+### 执行报告
+
+Worker 汇报本次任务实际使用的 tool、plugin、skill、MCP 和 CLI：
+
+```json
+{
+  "task_id": "task_...",
+  "claim_token": "...",
+  "items": [
+    {
+      "type": "skill",
+      "name": "JACC国际站商品诊断优化",
+      "started_at": "2026-12-13T10:00:00.000Z",
+      "finished_at": "2026-12-13T10:04:00.000Z",
+      "status": "success",
+      "error": null,
+      "params_summary": { "product_id": "1600208293494", "mode": "premium" }
+    }
+  ]
+}
+```
+
+- `accio_report_execution` 可在执行中追加条目；`accio_submit_result` 用
+  `execution_report.items`（或 `executions`）提交并最终定稿。
+- `type` 为 `tool` / `plugin` / `skill` / `mcp` / `cli` / `other`；`status` 为
+  `success` / `failed` / `skipped` / `unknown`。缺少时间时默认使用任务领取时间和报告时间。
+- token、cookie、密钥、凭据和 authorization 值会替换为 `[REDACTED]`；名称和错误中的
+  长十六进制串、JWT、`Bearer` 值也会被清除。
+- `accio_get_status` 按任务返回稳定字段 `execution_report`；队列概览返回
+  `execution_reports` 计数（`reported`、`missing`、`items`、`by_type`、`by_status`）。
+- 未提交条目的成功任务也会得到显式报告：`reported: false` 并带说明；旧任务可正常读取，
+  并计入 `missing`。
+
 ## 工具一览
 
 原始设计的 8 个核心工具：
@@ -120,7 +153,7 @@ stateDiagram-v2
 | `accio_cancel_task` | OpenCode / Codex | 取消任务；已领取/执行中且租约未过期时返回 `WORKER_STILL_ACTIVE`，需 `force=true`。 |
 | `accio_claim_task` | Accio Work | 原子领取下一个任务，返回 `claim_token` 和租约。 |
 | `accio_report_progress` | Accio Work | 汇报进度、续租，证明任务仍在执行。 |
-| `accio_submit_result` | Accio Work | 提交摘要、Markdown 结果和产物路径/URL。 |
+| `accio_submit_result` | Accio Work | 提交摘要、Markdown 结果、产物和最终执行报告。 |
 | `accio_report_error` | Accio Work | 汇报异常；可选择重试或终止。 |
 
 额外扩展：
@@ -131,6 +164,7 @@ stateDiagram-v2
 | `accio_review_failure` | OpenCode / Codex | 对失败、取消或阻塞待处理任务记录驳回审核；不重开任务，但可进入整改和治理闭环。 |
 | `accio_record_publication_verification` | OpenCode / Codex | 发布任务审核后记录独立线上回读；验证被驳回时要求人工对账。 |
 | `accio_report_checkpoint` | Accio Work | 记录过程检查点（`passed`/`blocked`），例如 JACC 发布前完整性闸门；阻塞任务会在状态和队列中显式可见。 |
+| `accio_report_execution` | Accio Work | 追加实际执行条目（tool/plugin/skill/mcp/cli/other），含时间、状态和脱敏后的参数摘要。 |
 | `accio_submit_late_result` | Accio Work / OpenCode | 在已取消/失败任务上补录业务结果，不重开任务；支持原 token 或带审计的手工对账。 |
 | `accio_request_fallback` | OpenCode | 仅在拒绝/失败交付、已尝试整改且有证据后，授权 OpenCode 兜底。 |
 | `accio_record_fallback_result` | OpenCode | 记录已授权的兜底结果并交回 Accio；不改变原任务状态。 |
@@ -228,7 +262,7 @@ node src/cli.js experts sync # 同步当前 Accio 空间已安装专家
    ACCIO_BRIDGE_HOME=C:\Users\you\.accio-work-bridge
    ```
 
-6. 保存并执行连接测试，应显示 **23 个工具**。
+6. 保存并执行连接测试，应显示 **24 个工具**。
 
 **方式 B：本地 Gateway 脚本（尽力而为）**
 

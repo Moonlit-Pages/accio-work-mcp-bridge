@@ -809,7 +809,7 @@ export function buildTools(store) {
     name: 'accio_get_status',
     title: 'Get task status',
     description:
-      'Read task state. With task_id: returns one task with progress, lease, blocked state and review state. Without task_id: returns queue counts, active workers, pending tasks and tasks awaiting review. wait_seconds long-polls until the task changes.',
+      'Read task state. With task_id: returns one task with progress, lease, blocked state, review state and its execution_report (actual tool/plugin/skill/mcp/cli items). Without task_id: returns queue counts, active workers, blocked count, execution_reports summary, pending tasks and tasks awaiting review. wait_seconds long-polls until the task changes.',
     annotations: {
       title: 'Get task status',
       readOnlyHint: true,
@@ -891,7 +891,7 @@ export function buildTools(store) {
     name: 'accio_get_result',
     title: 'Get execution result',
     description:
-      'Fetch the worker result (summary, markdown, artifacts, error) for a task. Optionally long-poll until the worker submits or the task reaches a terminal state. Use this before accio_review_task.',
+      'Fetch the worker result (summary, markdown, artifacts, error, execution_report) for a task. Optionally long-poll until the worker submits or the task reaches a terminal state. Use this before accio_review_task.',
     annotations: {
       title: 'Get execution result',
       readOnlyHint: true,
@@ -2036,6 +2036,70 @@ export function buildTools(store) {
   });
 
   tools.push({
+    name: 'accio_report_execution',
+    title: 'Report execution items',
+    description:
+      'Worker progress detail. Append the actual execution items used by this task (tool, plugin, skill, mcp, cli, other), with times, status, error and a safe parameter summary. Call it during the run; accio_submit_result finalizes the report. Secrets in names, errors and params are redacted by the bridge.',
+    annotations: {
+      title: 'Report execution items',
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: false,
+      openWorldHint: false
+    },
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        task_id: { type: 'string' },
+        claim_token: { type: 'string' },
+        items: {
+          type: 'array',
+          minItems: 1,
+          maxItems: 50,
+          items: {
+            type: 'object',
+            properties: {
+              id: {
+                type: 'string',
+                description: 'Optional stable id; re-reporting the same id replaces that item.'
+              },
+              type: {
+                type: 'string',
+                enum: ['tool', 'plugin', 'skill', 'mcp', 'cli', 'other']
+              },
+              name: { type: 'string' },
+              started_at: { type: 'string' },
+              finished_at: { type: 'string' },
+              status: {
+                type: 'string',
+                enum: ['success', 'failed', 'skipped', 'unknown']
+              },
+              error: { type: 'string' },
+              params_summary: {
+                type: 'object',
+                description:
+                  'Only necessary parameter summaries. Token, cookie, key and credential fields are replaced with [REDACTED].'
+              }
+            },
+            required: ['type', 'name']
+          }
+        }
+      },
+      required: ['task_id', 'claim_token', 'items']
+    },
+    handler(args) {
+      const input = asArgs(args);
+      const result = store.reportExecution({
+        task_id: readString(input, 'task_id', { required: true }),
+        claim_token: readString(input, 'claim_token', { required: true }),
+        items: readArray(input, 'items')
+      });
+      return publicSummary(result);
+    }
+  });
+
+  tools.push({
     name: 'accio_submit_result',
     title: 'Submit execution result',
     description:
@@ -2091,6 +2155,45 @@ export function buildTools(store) {
           type: 'object',
           description:
             'Required for publish/destructive tasks: tool/publish_tool, result/publish_result and readback with readback_at (product tasks also require productDescType and isAiEdit).'
+        },
+        execution_report: {
+          type: 'object',
+          description:
+            'Actual execution items for this task. Each item: type (tool|plugin|skill|mcp|cli|other), name, started_at, finished_at, status (success|failed|skipped|unknown), error, params_summary. Secrets are redacted by the bridge.',
+          properties: {
+            items: {
+              type: 'array',
+              maxItems: 200,
+              items: {
+                type: 'object',
+                properties: {
+                  id: { type: 'string' },
+                  type: {
+                    type: 'string',
+                    enum: ['tool', 'plugin', 'skill', 'mcp', 'cli', 'other']
+                  },
+                  name: { type: 'string' },
+                  started_at: { type: 'string' },
+                  finished_at: { type: 'string' },
+                  status: {
+                    type: 'string',
+                    enum: ['success', 'failed', 'skipped', 'unknown']
+                  },
+                  error: { type: 'string' },
+                  params_summary: { type: 'object' }
+                },
+                required: ['type', 'name']
+              }
+            }
+          },
+          required: ['items']
+        },
+        executions: {
+          type: 'array',
+          description:
+            'Alias for execution_report.items. Use only one of execution_report or executions.',
+          maxItems: 200,
+          items: { type: 'object' }
         }
       },
       required: ['task_id', 'claim_token', 'summary']
@@ -2104,6 +2207,20 @@ export function buildTools(store) {
       const artifacts = readArtifacts(input);
       const deliveryMetadata = readObject(input, 'delivery_metadata');
       const publication = readObject(input, 'publication');
+      const executionReport = readObject(input, 'execution_report');
+      const executions = readArray(input, 'executions');
+      if (executionReport && executions.length > 0) {
+        fail('INVALID_ARGUMENT', 'Use only one of execution_report or executions');
+      }
+      let executionItems;
+      if (executionReport) {
+        if (!Array.isArray(executionReport.items)) {
+          fail('INVALID_ARGUMENT', 'execution_report.items must be an array');
+        }
+        executionItems = executionReport.items;
+      } else if (executions.length > 0) {
+        executionItems = executions;
+      }
 
       if (resultSize(result, summary, artifacts) > MAX_RESULT_BYTES) {
         fail('PAYLOAD_TOO_LARGE', `Result exceeds ${MAX_RESULT_BYTES} bytes`);
@@ -2118,14 +2235,23 @@ export function buildTools(store) {
         result,
         artifacts,
         delivery_metadata: deliveryMetadata,
-        publication: validatedPublication
+        publication: validatedPublication,
+        execution_items: executionItems
       });
 
       return publicSummary({
         ...submitted,
         task_id: taskId,
         status: submitted.task.status,
-        review_status: submitted.task.review.status
+        review_status: submitted.task.review.status,
+        execution_report: submitted.task.execution_report
+          ? {
+              reported: submitted.task.execution_report.reported,
+              finalized_at: submitted.task.execution_report.finalized_at ?? null,
+              summary: submitted.task.execution_report.summary ?? null,
+              redactions: submitted.task.execution_report.redactions ?? 0
+            }
+          : null
       });
     }
   });

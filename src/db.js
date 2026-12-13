@@ -15,8 +15,13 @@ import {
   toIso
 } from './config.js';
 import { BridgeError, fail, isSqliteBusy } from './errors.js';
+import {
+  composeExecutionReport,
+  MAX_EXECUTION_ITEMS_PER_CALL,
+  summarizeExecutionItems
+} from './execution-report.js';
 
-const SCHEMA_VERSION = 5;
+const SCHEMA_VERSION = 6;
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS tasks (
@@ -89,6 +94,7 @@ CREATE TABLE IF NOT EXISTS tasks (
   fallback_publication_json TEXT,
   verification_json   TEXT,
   reconciliation_json TEXT,
+  execution_json      TEXT,
   review_phase        TEXT,
   last_checkpoint     TEXT,
   last_checkpoint_status TEXT,
@@ -176,6 +182,7 @@ function publicTask(row, options = {}) {
     row.lease_expires_at === null || row.lease_expires_at === undefined
       ? null
       : Math.max(0, Math.round((Number(row.lease_expires_at) - now) / 1000));
+  const executionReport = parseJson(row.execution_json, null);
 
   const task = {
     id: row.id,
@@ -190,6 +197,7 @@ function publicTask(row, options = {}) {
     phase: row.phase ?? 'single',
     publish_required: Boolean(row.publish_required),
     approved_task_id: row.approved_task_id ?? null,
+    execution_reported: Boolean(executionReport?.reported),
     blocked: Boolean(
       (row.blocked_reason &&
         ['claimed', 'running', 'pending'].includes(row.status)) ||
@@ -225,6 +233,7 @@ function publicTask(row, options = {}) {
     publication: parseJson(row.publication_json, null),
     verification: parseJson(row.verification_json, null),
     reconciliation: parseJson(row.reconciliation_json, null),
+    execution_report: executionReport,
     late_result:
       row.late_submitted_at === null || row.late_submitted_at === undefined
         ? null
@@ -289,6 +298,7 @@ function publicTask(row, options = {}) {
 }
 
 function briefTask(row) {
+  const executionReport = parseJson(row.execution_json, null);
   return {
     id: row.id,
     parent_id: row.parent_id ?? null,
@@ -302,6 +312,7 @@ function briefTask(row) {
     risk: row.risk ?? 'write',
     phase: row.phase ?? 'single',
     publish_required: Boolean(row.publish_required),
+    execution_reported: Boolean(executionReport?.reported),
     blocked: Boolean(
       (row.blocked_reason &&
         ['claimed', 'running', 'pending'].includes(row.status)) ||
@@ -426,6 +437,7 @@ export class BridgeStore {
       ['fallback_publication_json', 'TEXT'],
       ['verification_json', 'TEXT'],
       ['reconciliation_json', 'TEXT'],
+      ['execution_json', 'TEXT'],
       ['review_phase', 'TEXT'],
       ['last_checkpoint', 'TEXT'],
       ['last_checkpoint_status', 'TEXT'],
@@ -873,12 +885,20 @@ export class BridgeStore {
         Number(row.lease_expires_at) < now;
 
       const artifacts = input.artifacts ?? [];
+      const executionReport = composeExecutionReport({
+        previous: parseJson(row.execution_json, null),
+        items: input.execution_items ?? [],
+        now,
+        claimedAt: row.claimed_at,
+        finalize: true
+      });
       this.db
         .prepare(
           `UPDATE tasks
            SET status = 'submitted', review_status = 'pending', result_summary = ?,
                result = ?, artifacts = ?, delivery_metadata = ?, publication_json = ?,
-               error = NULL, progress_percent = 100, progress_message = ?, submitted_at = ?,
+               execution_json = ?, error = NULL, progress_percent = 100,
+               progress_message = ?, submitted_at = ?,
                updated_at = ?, claim_token = NULL, lease_expires_at = NULL
            WHERE id = ?`
         )
@@ -888,6 +908,7 @@ export class BridgeStore {
           JSON.stringify(artifacts),
           input.delivery_metadata === undefined ? null : JSON.stringify(input.delivery_metadata),
           input.publication === undefined ? null : JSON.stringify(input.publication),
+          JSON.stringify(executionReport),
           input.summary,
           now,
           now,
@@ -898,6 +919,8 @@ export class BridgeStore {
         artifacts: artifacts.length,
         delivery_kind: row.delivery_kind ?? 'text',
         publication: Boolean(input.publication),
+        execution_items: executionReport.summary.total,
+        execution_reported: executionReport.reported,
         lease_expired: leaseExpired
       });
 
@@ -905,6 +928,61 @@ export class BridgeStore {
         task: publicTask(this.getRaw(row.id)),
         lease_expired: leaseExpired,
         next: 'The orchestrator will fetch this result and run an independent review.'
+      };
+    });
+  }
+
+  reportExecution(input) {
+    const now = nowMs();
+
+    return this.transaction(() => {
+      const row = this.getRaw(input.task_id);
+      this.assertClaim(row, input.claim_token);
+      const items = Array.isArray(input.items) ? input.items : [];
+      if (items.length === 0) {
+        fail('INVALID_ARGUMENT', 'items must contain at least one execution item');
+      }
+      if (items.length > MAX_EXECUTION_ITEMS_PER_CALL) {
+        fail(
+          'EXECUTION_REPORT_TOO_LARGE',
+          `At most ${MAX_EXECUTION_ITEMS_PER_CALL} execution items are allowed per call`,
+          { received: items.length, max: MAX_EXECUTION_ITEMS_PER_CALL }
+        );
+      }
+      const previous = parseJson(row.execution_json, null);
+      const report = composeExecutionReport({
+        previous,
+        items,
+        now,
+        claimedAt: row.claimed_at,
+        finalize: false,
+        maxItems: MAX_EXECUTION_ITEMS_PER_CALL
+      });
+      this.db
+        .prepare('UPDATE tasks SET execution_json = ?, updated_at = ? WHERE id = ?')
+        .run(JSON.stringify(report), now, row.id);
+
+      this.appendEvent(
+        row.id,
+        'execution_reported',
+        row.claimed_by,
+        `${items.length} execution item(s) reported`,
+        {
+          accepted: items.length,
+          total: report.summary.total,
+          by_type: report.summary.by_type,
+          by_status: report.summary.by_status,
+          redactions: report.redactions - Number(previous?.redactions ?? 0)
+        }
+      );
+
+      return {
+        task_id: row.id,
+        accepted: items.length,
+        total_items: report.summary.total,
+        summary: report.summary,
+        redactions: report.redactions - Number(previous?.redactions ?? 0),
+        finalized: false
       };
     });
   }
@@ -932,14 +1010,29 @@ export class BridgeStore {
           attempts: Number(row.attempts)
         });
       } else {
+        const executionReport = parseJson(row.execution_json, null)
+          ? composeExecutionReport({
+              previous: parseJson(row.execution_json, null),
+              items: [],
+              now,
+              claimedAt: row.claimed_at,
+              finalize: true
+            })
+          : null;
         this.db
           .prepare(
             `UPDATE tasks
              SET status = 'failed', error = ?, claim_token = NULL, lease_expires_at = NULL,
-                 finished_at = ?, updated_at = ?
+                 execution_json = COALESCE(?, execution_json), finished_at = ?, updated_at = ?
              WHERE id = ?`
           )
-          .run(input.error, now, now, row.id);
+          .run(
+            input.error,
+            executionReport === null ? null : JSON.stringify(executionReport),
+            now,
+            now,
+            row.id
+          );
         this.appendEvent(row.id, 'failed', row.claimed_by, input.error, {
           retryable: false,
           attempts: Number(row.attempts)
@@ -1856,6 +1949,35 @@ export class BridgeStore {
         )
         .get()?.c ?? 0
     );
+    const executionReports = {
+      reported: 0,
+      missing: 0,
+      items: 0,
+      by_type: summarizeExecutionItems([]).by_type,
+      by_status: summarizeExecutionItems([]).by_status
+    };
+    const doneStatuses = new Set(['submitted', 'approved', 'rejected', 'failed', 'cancelled']);
+    for (const row of this.db.prepare('SELECT status, execution_json FROM tasks').all()) {
+      const report = parseJson(row.execution_json, null);
+      if (report?.reported) {
+        executionReports.reported += 1;
+        const summary =
+          report.summary && typeof report.summary === 'object'
+            ? report.summary
+            : summarizeExecutionItems(Array.isArray(report.items) ? report.items : []);
+        executionReports.items += Number(summary.total ?? 0);
+        for (const [type, value] of Object.entries(summary.by_type ?? {})) {
+          executionReports.by_type[type] =
+            Number(executionReports.by_type[type] ?? 0) + Number(value);
+        }
+        for (const [status, value] of Object.entries(summary.by_status ?? {})) {
+          executionReports.by_status[status] =
+            Number(executionReports.by_status[status] ?? 0) + Number(value);
+        }
+      } else if (doneStatuses.has(row.status)) {
+        executionReports.missing += 1;
+      }
+    }
 
     return {
       db_path: this.dbPath,
@@ -1865,6 +1987,7 @@ export class BridgeStore {
       fallbacks,
       automations,
       blocked,
+      execution_reports: executionReports,
       active_workers: workers,
       pending_preview: pendingPreview,
       awaiting_review: awaitingReview,

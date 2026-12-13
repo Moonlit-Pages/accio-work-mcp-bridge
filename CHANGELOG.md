@@ -5,6 +5,32 @@ All notable changes to this project are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.2.3] - 2026-12-13
+
+### Added
+
+- Structured execution reports: workers record the actual `tool`, `plugin`, `skill`, `mcp`,
+  `cli` and `other` items used by a task, with name, start/end time, status, error summary
+  and a minimal parameter summary.
+- `accio_report_execution` appends items during a run; `accio_submit_result` accepts
+  `execution_report.items` (or `executions`) and finalizes the report. Items are merged and
+  deduplicated by `id`.
+- `accio_get_status` returns the stable `execution_report` field per task; the queue summary
+  returns `execution_reports` counters (`reported`, `missing`, `items`, `by_type`,
+  `by_status`).
+- Secret redaction for execution names, errors and parameters: tokens, cookies, keys,
+  credentials and authorization values become `[REDACTED]`; long hex strings, JWTs and
+  `Bearer` values are scrubbed.
+- Tests for report generation, incremental reporting, finalization, redaction, validation,
+  queue summaries, review visibility and v5→v6 legacy compatibility.
+
+### Changed
+
+- Schema version 6 adds `execution_json`; the migration is additive and idempotent and keeps
+  `blocked_reason`, `phase` and `verification_json` intact.
+- A submission without execution items stores `reported: false` with a note instead of
+  omitting the field; legacy tasks remain readable with `execution_report: null`.
+
 ## [1.2.2] - 2026-12-13
 
 ### Added

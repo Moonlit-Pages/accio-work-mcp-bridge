@@ -109,6 +109,40 @@ stateDiagram-v2
 - A `pending` task with an error, or a task whose last checkpoint is `blocked`, is reported as
   `blocked: true` with `blocked_reason` so it cannot be mistaken for a normal queue entry.
 
+### Execution reports
+
+Workers report the actual tools, plugins, skills, MCP servers and CLIs they used:
+
+```json
+{
+  "task_id": "task_...",
+  "claim_token": "...",
+  "items": [
+    {
+      "type": "skill",
+      "name": "JACC国际站商品诊断优化",
+      "started_at": "2026-12-13T10:00:00.000Z",
+      "finished_at": "2026-12-13T10:04:00.000Z",
+      "status": "success",
+      "error": null,
+      "params_summary": { "product_id": "1600208293494", "mode": "premium" }
+    }
+  ]
+}
+```
+
+- `accio_report_execution` appends items during the run; `accio_submit_result` accepts the same
+  array as `execution_report.items` (or `executions`) and finalizes the report.
+- `type` is `tool` / `plugin` / `skill` / `mcp` / `cli` / `other`; `status` is
+  `success` / `failed` / `skipped` / `unknown`. Missing timestamps default to the task claim
+  and report time.
+- Token, cookie, key, credential and authorization values are replaced with `[REDACTED]`;
+  long hex strings, JWTs and `Bearer` values are scrubbed from names and errors.
+- `accio_get_status` returns the stable `execution_report` field per task; the queue summary
+  returns `execution_reports` counts (`reported`, `missing`, `items`, `by_type`, `by_status`).
+- A submission without items still gets an explicit report with `reported: false` and a note;
+  old tasks without the field remain readable and count as `missing`.
+
 ## Tools
 
 Core 8 tools from the original design:
@@ -121,7 +155,7 @@ Core 8 tools from the original design:
 | `accio_cancel_task` | OpenCode / Codex | Cancel a task. A live claimed/running lease returns `WORKER_STILL_ACTIVE` unless `force=true`. |
 | `accio_claim_task` | Accio Work | Atomically claim the next pending task. Returns `claim_token` + lease. |
 | `accio_report_progress` | Accio Work | Heartbeat, progress message, optional percent, lease renewal. |
-| `accio_submit_result` | Accio Work | Submit summary, markdown result and artifact paths/URLs. |
+| `accio_submit_result` | Accio Work | Submit summary, markdown result, artifacts and the finalized execution report. |
 | `accio_report_error` | Accio Work | Report a blocking error; retryable or terminal. |
 
 Extensions:
@@ -132,6 +166,7 @@ Extensions:
 | `accio_review_failure` | OpenCode / Codex | Record a rejected quality review on a failed, cancelled or blocked-pending task; enables remediation and governance lessons without reopening the task. |
 | `accio_record_publication_verification` | OpenCode / Codex | Record independent online readback after a publish task; a rejected verification requires human reconciliation. |
 | `accio_report_checkpoint` | Accio Work | Record a process checkpoint (`passed`/`blocked`) such as the JACC pre-publish gate; blocked tasks become visible in status and queue summaries. |
+| `accio_report_execution` | Accio Work | Append actual execution items (tool/plugin/skill/mcp/cli/other) with times, status and a redacted parameter summary. |
 | `accio_submit_late_result` | Accio Work / OpenCode | Record business evidence on a cancelled/failed task without reopening it; use the original token or audited manual reconciliation. |
 | `accio_request_fallback` | OpenCode | Authorize OpenCode fallback only after a rejected/failed delivery, remediation attempts and evidence. |
 | `accio_record_fallback_result` | OpenCode | Record the authorized fallback result and hand it back to Accio; task status is unchanged. |
@@ -233,7 +268,7 @@ See [docs/OPENCODE_SETUP.md](docs/OPENCODE_SETUP.md) for workflow guidance and a
    ACCIO_BRIDGE_HOME=C:\Users\you\.accio-work-bridge
    ```
 
-6. Save and run the built-in connection test. It should report **23 tools**.
+6. Save and run the built-in connection test. It should report **24 tools**.
 
 **Option B — local gateway script (best effort):**
 

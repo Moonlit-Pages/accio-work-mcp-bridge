@@ -32,7 +32,7 @@ Menu labels vary slightly between Accio versions; look for **MCP**, **Connectors
      ACCIO_BRIDGE_HOME=C:\Users\you\.accio-work-bridge
      ```
 4. Save and run **Test connection**.
-5. Expect **23 tools** and a connected status.
+5. Expect **24 tools** and a connected status.
 
 If your Accio version has only a single “command” field, enter:
 

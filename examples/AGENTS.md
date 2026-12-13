@@ -63,6 +63,20 @@ Never review a task claimed by the same identity.
 - Failed tasks can be reviewed with `accio_review_failure`; this keeps the failure but
   enables remediation and governance lessons.
 
+## Execution reports
+
+- The worker must report the actual execution items it used: `type` (`tool`, `plugin`,
+  `skill`, `mcp`, `cli`, `other`), `name`, `started_at`, `finished_at`, `status`, `error`
+  and a minimal `params_summary`.
+- Report during the run with `accio_report_execution`, and/or pass
+  `execution_report.items` to `accio_submit_result`. Include the exact skill name (for
+  example `JACC国际站商品诊断优化`) and publication tools such as `product_submit_draft`.
+- Never put tokens, cookies, keys or credentials in names, errors or parameters. The bridge
+  redacts obvious secrets, but the worker must still minimize what it sends.
+- OpenCode must read `task.execution_report` before approving. Failed or missing tools,
+  plugins and skills are review evidence; recurring failures are candidates for a
+  governance lesson or an optimization suggestion.
+
 ## Fallback gate
 
 Accio is the default executor. OpenCode may complete a task only after

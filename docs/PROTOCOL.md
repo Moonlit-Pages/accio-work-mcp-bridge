@@ -16,7 +16,7 @@ The server implements MCP over stdio using newline-delimited JSON-RPC 2.0. It is
 | `initialize` | Returns protocol version, capabilities, server info and usage instructions. |
 | `notifications/initialized` | No response. |
 | `ping` | Returns `{}`. |
-| `tools/list` | Returns all 23 tools with JSON Schemas. |
+| `tools/list` | Returns all 24 tools with JSON Schemas. |
 | `tools/call` | Executes a tool. Business failures are returned as `isError: true` with a JSON text payload. |
 | `resources/list` | Empty list. |
 | `resources/templates/list` | Empty list. |
@@ -80,6 +80,7 @@ Business errors are normal MCP tool results:
 | `SELF_REVIEW_FORBIDDEN` | Reviewer equals the claiming worker. |
 | `BRIDGE_BUSY` | SQLite still busy after the timeout; retry. |
 | `PAYLOAD_TOO_LARGE` | Result or brief exceeds `ACCIO_BRIDGE_MAX_RESULT_BYTES`. |
+| `EXECUTION_REPORT_TOO_LARGE` | Execution report exceeds 200 items, 50 items per call or 256 KB. |
 | `EXPERT_NOT_FOUND` | `expert_id` / `expert_name` is not an installed expert. |
 | `EXPERT_REGISTRY_UNAVAILABLE` | Expert registry could not be synced or loaded. |
 | `EXPERT_REGISTRY_EMPTY` | No installed experts found in the current Accio space. |
@@ -139,9 +140,11 @@ require session dispatch; gateway mode rejects them.
 
 ### `accio_get_status`
 
-With `task_id`: returns the task, lease countdown, progress, `blocked`/`blocked_reason`, `checkpoint`, review state and optionally the last 50 events.
+With `task_id`: returns the task, lease countdown, progress, `blocked`/`blocked_reason`, `checkpoint`, `execution_report`, review state and optionally the last 50 events.
 
-Without `task_id`: returns queue counts, `blocked` count, `late_results`, `fallbacks`, active workers, up to 10 pending tasks, up to 10 tasks awaiting review and the age of the oldest pending task.
+Without `task_id`: returns queue counts, `blocked` count, `execution_reports` summary counts, `late_results`, `fallbacks`, active workers, up to 10 pending tasks, up to 10 tasks awaiting review and the age of the oldest pending task.
+
+`execution_reports` contains `reported`, `missing`, `items`, `by_type` and `by_status`. `missing` counts `submitted`/`approved`/`rejected`/`failed`/`cancelled` tasks without reported items, including legacy tasks created before schema v6.
 
 A task is `blocked: true` when its last checkpoint is `blocked`, or when it is `pending` with an error (for example after a retryable failure). Blocked tasks stay claimable but are visible as abnormal in status and queue summaries.
 
@@ -151,7 +154,7 @@ A task is `blocked: true` when its last checkpoint is `blocked`, or when it is `
 
 Required: `task_id`. Optional: `wait_seconds` (0–110), `include_events`.
 
-`ready` is true when status is one of `submitted`, `approved`, `rejected`, `failed`, `cancelled`, or when a late result has been recorded. The response includes `delivery`, `late_result`/`late`, `fallback`, and `task.review` with structured issues/evidence/remediation. The full task is included so callers can inspect artifacts, error and review metadata.
+`ready` is true when status is one of `submitted`, `approved`, `rejected`, `failed`, `cancelled`, or when a late result has been recorded. The response includes `delivery`, `execution_report`, `late_result`/`late`, `fallback`, and `task.review` with structured issues/evidence/remediation. The full task is included so callers can inspect artifacts, error, execution report and review metadata.
 
 ### `accio_cancel_task`
 
@@ -194,11 +197,28 @@ Required: `task_id`, `claim_token`, `message`. Optional: `percent` (0–100), `l
 
 Moves `claimed` to `running`, stores the latest progress, renews the lease and appends a `progress` event. The response includes the new `lease_seconds` and `lease_expires_at`; the claim token is **not** rotated.
 
+### `accio_report_execution`
+
+Required: `task_id`, `claim_token`, `items` (1–50). Each item accepts `id`, `type`
+(`tool` / `plugin` / `skill` / `mcp` / `cli` / `other`), `name`, `started_at`, `finished_at`,
+`status` (`success` / `failed` / `skipped` / `unknown`), `error`, `params_summary`.
+
+Appends items to the task's execution report, replacing an item when the same `id` is
+reported again. Missing timestamps default to the claim time and the report time. The bridge
+redacts tokens, cookies, keys, credentials and authorization values in names, errors and
+parameters, and reports the redaction count. A `execution_reported` event is appended. The
+task status is unchanged.
+
 ### `accio_submit_result`
 
-Required: `task_id`, `claim_token`, `summary`. Optional: `result` (markdown), `artifacts` (array of strings or objects), `delivery_metadata` (object), `publication` (object).
+Required: `task_id`, `claim_token`, `summary`. Optional: `result` (markdown), `artifacts` (array of strings or objects), `delivery_metadata` (object), `publication` (object), `execution_report` (object with `items`), `executions` (array alias).
 
 Artifact objects may contain `name`, `path`, `url`, `description`, `mime_type`, `bytes`.
+
+`execution_report.items` uses the same item shape as `accio_report_execution`. Final items are
+merged with items reported during the run (by `id`), sanitized again, summarized and finalized
+with `finalized_at`. If no items are reported, the stored report has `reported: false`,
+`items: []` and a note, so the field is still present and reviewable.
 
 Before the state change, the bridge validates the artifacts against the task `delivery` policy. Raw video artifacts return `DELIVERY_POLICY_VIOLATION` with `VIDEO_ARTIFACT_FORBIDDEN`. For `video_frames`, `delivery_metadata` must contain `frame_count` and `frames[{index,timestamp_seconds,file}]`, and each `file` must match a delivered image.
 
@@ -350,7 +370,7 @@ Returns version, absolute database path, file size, counts, process id, Node ver
 
 ## Event types
 
-`created`, `claimed`, `progress`, `checkpoint`, `submitted`, `approved`, `rejected`, `failure_review`, `failed`, `retry_scheduled`, `cancelled`, `lease_expired`, `late_result`, `fallback_authorized`, `fallback_completed`, `governance_lesson`, `publication_verified`, `publication_verification_rejected`, `automation_created`, `automation_partial`, `automation_failed`.
+`created`, `claimed`, `progress`, `execution_reported`, `checkpoint`, `submitted`, `approved`, `rejected`, `failure_review`, `failed`, `retry_scheduled`, `cancelled`, `lease_expired`, `late_result`, `fallback_authorized`, `fallback_completed`, `governance_lesson`, `publication_verified`, `publication_verification_rejected`, `automation_created`, `automation_partial`, `automation_failed`.
 
 Events are returned oldest first and include `id`, `task_id`, `type`, `actor`, `message`, `data` and `at`.
 
@@ -395,7 +415,8 @@ CREATE TABLE tasks (
   submitted_at        INTEGER,
   reviewed_at         INTEGER,
   finished_at         INTEGER,
-  due_at              INTEGER
+  due_at              INTEGER,
+  execution_json      TEXT
 );
 
 CREATE UNIQUE INDEX idx_tasks_idempotency
@@ -417,9 +438,11 @@ CREATE TABLE events (
 CREATE INDEX idx_events_task ON events(task_id, id);
 ```
 
-Additional columns track delivery (`delivery_kind`, `delivery_policy`, `delivery_metadata`, `late_delivery_metadata`), structured review (`review_issues`, `review_evidence`, `review_remediation`, `review_quality`) and the fallback gate (`fallback_status`, `fallback_id`, reason/attempts/evidence, result and completion evidence). Schema version 4 also adds `automation_creations` for recurring automation audit records. See `src/db.js` for the full DDL.
+Additional columns track delivery (`delivery_kind`, `delivery_policy`, `delivery_metadata`, `late_delivery_metadata`), structured review (`review_issues`, `review_evidence`, `review_remediation`, `review_quality`), the fallback gate (`fallback_status`, `fallback_id`, reason/attempts/evidence, result and completion evidence), publication (`phase`, `publish_required`, `publication_json`, `verification_json`, `reconciliation_json`) and execution reports (`execution_json`). Schema version 4 also adds `automation_creations` for recurring automation audit records. See `src/db.js` for the full DDL.
 
-Schema version is stored in `PRAGMA user_version` (currently `4`).
+Schema version is stored in `PRAGMA user_version` (currently `6`). Migrations from v1–v5 are
+additive and idempotent; existing fields such as `blocked_reason`, `phase` and
+`verification_json` are preserved.
 
 ## Environment variables
 
