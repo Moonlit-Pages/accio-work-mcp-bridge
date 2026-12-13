@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 
 import { debugEnabled, resolveBridgeHome } from './config.js';
 import { basicAuthHeader, findAccioGateway } from './accio-gateway.js';
+import { findTeam, loadTeamRegistry } from './teams.js';
 
 const DEFAULT_TIMEOUT_MS = 10_000;
 const PROJECT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -162,7 +163,140 @@ async function postJson(fetchImpl, url, headers, body, timeoutMs) {
   return { ok: response.ok, status: response.status, body: parsed };
 }
 
-async function dispatchViaSession(config, task, { fetchImpl, reason }) {
+async function dispatchViaTeamSession(config, task, { fetchImpl, reason, env }) {
+  const teamId = task?.metadata?.team_id;
+  const explicitMembers = Array.isArray(task?.metadata?.team_agent_ids)
+    ? task.metadata.team_agent_ids.filter(Boolean)
+    : [];
+  let team = null;
+  if (teamId) {
+    const registry = await loadTeamRegistry({ env });
+    team = findTeam(registry, teamId);
+    if (!team) {
+      return {
+        attempted: true,
+        ok: false,
+        mode: 'session',
+        error: `Team '${teamId}' is not in the installed team registry`
+      };
+    }
+  } else if (explicitMembers.length >= 2) {
+    team = {
+      team_id: null,
+      name: task.metadata?.team_name ?? `Bridge team: ${task.title ?? task.id}`,
+      lead_agent_id: task.metadata?.team_lead_agent_id ?? explicitMembers[0],
+      member_ids: explicitMembers
+    };
+  }
+  if (!team) {
+    return {
+      attempted: true,
+      ok: false,
+      mode: 'session',
+      error: 'team_id or team_agent_ids (at least two) is required for team dispatch'
+    };
+  }
+
+  const discovered = findAccioGateway();
+  const url = (config.gatewayUrl ?? discovered?.url ?? '').replace(/\/$/, '');
+  const username = config.gatewayUsername ?? discovered?.username ?? 'phoenix';
+  const password = config.gatewayPassword ?? discovered?.password ?? '';
+  if (!url || !password) {
+    return {
+      attempted: true,
+      ok: false,
+      mode: 'session',
+      team_name: team.name,
+      error: 'Accio gateway URL or credentials are not configured'
+    };
+  }
+  if (!fs.existsSync(config.workerPromptFile)) {
+    return {
+      attempted: true,
+      ok: false,
+      mode: 'session',
+      team_name: team.name,
+      error: `Worker prompt file not found: ${config.workerPromptFile}`
+    };
+  }
+
+  const headers = {
+    'content-type': 'application/json',
+    authorization: basicAuthHeader(username, password)
+  };
+  const prompt = fs.readFileSync(config.workerPromptFile, 'utf8');
+  const started = Date.now();
+  const automation = await postJson(
+    fetchImpl,
+    `${url}/automations`,
+    headers,
+    {
+      name: `${config.automationPrefix} ${team.name} ${task.id}`.slice(0, 160),
+      enabled: true,
+      deleteAfterRun: false,
+      catchUp: false,
+      sessionHistoryMode: 'conversation',
+      timeoutSeconds: config.sessionTimeoutSeconds,
+      target: {
+        type: 'team_new',
+        leadAgentId: team.lead_agent_id,
+        agentIds: team.member_ids
+      },
+      agentId: team.lead_agent_id,
+      payloadKind: 'agent',
+      schedule: { kind: 'at', atMs: Date.now() + config.sessionTtlMs },
+      prompt
+    },
+    config.timeoutMs
+  );
+  const automationId = automation.body?.data?.id;
+  if (!automation.ok || !automationId) {
+    return {
+      attempted: true,
+      ok: false,
+      mode: 'session',
+      team_id: team.team_id ?? null,
+      team_name: team.name,
+      http_status: automation.status,
+      error: automation.body?.error ?? 'Failed to create Accio team automation'
+    };
+  }
+
+  const run = await postJson(
+    fetchImpl,
+    `${url}/automations/${encodeURIComponent(automationId)}/run`,
+    headers,
+    {},
+    config.timeoutMs
+  );
+
+  return {
+    attempted: true,
+    ok: run.ok && run.body?.success !== false,
+    mode: 'session',
+    team_id: team.team_id ?? null,
+    team_name: team.name,
+    lead_agent_id: team.lead_agent_id,
+    agent_ids: team.member_ids,
+    automation_id: automationId,
+    http_status: run.status,
+    duration_ms: Date.now() - started,
+    ...(run.ok && run.body?.success !== false
+      ? {}
+      : { error: run.body?.error ?? `Gateway returned HTTP ${run.status}` }),
+    reason
+  };
+}
+
+async function dispatchViaSession(config, task, { fetchImpl, reason, env }) {
+  const teamId = task?.metadata?.team_id;
+  const teamAgentIds = Array.isArray(task?.metadata?.team_agent_ids)
+    ? task.metadata.team_agent_ids.filter(Boolean)
+    : [];
+  if (teamId || teamAgentIds.length >= 2) {
+    return dispatchViaTeamSession(config, task, { fetchImpl, reason, env });
+  }
+
   const expertId = task?.metadata?.expert_id;
   if (!expertId) {
     return {
@@ -299,6 +433,14 @@ async function dispatchViaSession(config, task, { fetchImpl, reason }) {
 }
 
 async function dispatchViaGateway(config, task, { fetchImpl, reason }) {
+  if (task?.metadata?.team_id || (task?.metadata?.team_agent_ids ?? []).length >= 2) {
+    return {
+      attempted: true,
+      ok: false,
+      mode: 'gateway',
+      error: 'Team tasks require session dispatch; gateway mode only supports fixed expert workers'
+    };
+  }
   let automationId = config.automationId;
   const expertId = task?.metadata?.expert_id;
   if (expertId) {
@@ -411,6 +553,8 @@ async function dispatchViaWebhook(config, task, { fetchImpl, reason }) {
     task_id: task?.id ?? null,
     title: task?.title ?? null,
     expert_id: task?.metadata?.expert_id ?? null,
+    team_id: task?.metadata?.team_id ?? null,
+    team_agent_ids: task?.metadata?.team_agent_ids ?? null,
     reason
   };
   const body =
@@ -466,7 +610,7 @@ export async function dispatchTask(task, options = {}) {
 
   try {
     if (config.mode === 'session' || config.mode === 'gateway_session') {
-      return await dispatchViaSession(config, task, { fetchImpl, reason });
+      return await dispatchViaSession(config, task, { fetchImpl, reason, env });
     }
     if (config.mode === 'gateway') {
       return await dispatchViaGateway(config, task, { fetchImpl, reason });

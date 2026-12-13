@@ -4,6 +4,9 @@ Accio exposes many experts (国际站生意助手, 1688生意助手, 设计专�
 experts, ...). A task sent to the wrong expert can use the wrong skills, store context and
 policy rules. The bridge therefore treats expert selection as an explicit, auditable step.
 
+For decisions that involve multiple capabilities or an expert team, use the combined
+[`accio_route_task`](TEAM_ROUTING.md) flow instead of selecting an expert in isolation.
+
 ## 1. What the bridge can route
 
 Only **installed agents in the current Accio space** can receive a task. The registry is

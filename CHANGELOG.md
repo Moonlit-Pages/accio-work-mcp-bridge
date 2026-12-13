@@ -32,8 +32,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   routing with session isolation.
 - Gateway mode supports `expert_automations` mappings and refuses to run a fixed automation
   for a different selected expert.
-- CLI: `experts sync`, `experts list`, `experts resolve "<task text>"`.
-- Expert routing docs and tests (14 total).
+- Expert-team registry and routing:
+  - `accio_route_task` decides between one expert, an existing team's composition, or a
+    newly composed team.
+  - `accio_submit_task` accepts `team_id`, `team_name`, `team_agent_ids` and
+    `team_lead_agent_id`; expert/team conflicts and unknown teams are rejected.
+  - Session mode creates a fresh `team_new` conversation from the selected team's member
+    composition; it does not reuse the old team conversation.
+- CLI: `experts sync`, `experts list`, `experts resolve`, `teams sync`, `teams list`,
+  `teams resolve`, `route`.
+- Expert and team routing docs and tests (19 total).
 
 ## [1.1.0] - 2026-12-13
 

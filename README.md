@@ -95,6 +95,7 @@ Extensions:
 | --- | --- | --- |
 | `accio_review_task` | OpenCode / Codex | Record an independent verdict with checklist and comment. |
 | `accio_resolve_expert` | OpenCode / Codex | Rank installed Accio experts and return exact `expert_id`s; ambiguous results require a user choice. |
+| `accio_route_task` | OpenCode / Codex | Decide single expert vs existing team vs new team; returns explicit IDs and rationale. |
 | `accio_list_tasks` | Any | Filtered task list for dashboards and follow-up chains. |
 | `accio_health` | Any | Version, DB path, counts and runtime checks. |
 
@@ -115,7 +116,7 @@ git clone https://github.com/Moonlit-Pages/accio-work-mcp-bridge.git
 cd accio-work-mcp-bridge
 
 node src/cli.js doctor      # Node version, DB integrity, queue health
-npm test                    # 14 tests: queue + dispatcher + experts
+npm test                    # 19 tests: queue + dispatcher + experts + teams
 npm run demo                # full submit -> claim -> progress -> result -> review
 node src/cli.js config      # absolute-path config snippets for this machine
 node src/cli.js experts sync # snapshot installed Accio experts (run in the target space)
@@ -176,7 +177,7 @@ See [docs/OPENCODE_SETUP.md](docs/OPENCODE_SETUP.md) for workflow guidance and a
    ACCIO_BRIDGE_HOME=C:\Users\you\.accio-work-bridge
    ```
 
-6. Save and run the built-in connection test. It should report **12 tools**.
+6. Save and run the built-in connection test. It should report **13 tools**.
 
 **Option B — local gateway script (best effort):**
 
@@ -330,6 +331,26 @@ Only installed experts in the current Accio space are routable. See
 [docs/EXPERT_ROUTING.md](docs/EXPERT_ROUTING.md) and
 [Chinese version](docs/EXPERT_ROUTING.zh-CN.md).
 
+### Team routing
+
+Accio also has **expert teams** (专家团) with reusable member compositions. `accio_route_task`
+returns one of:
+
+- `expert` — one installed expert is enough.
+- `existing_team` — an installed team's composition covers the capabilities; the bridge
+  creates a new team session with those members.
+- `new_team` — no existing team covers enough capabilities; the bridge proposes a name,
+  lead and member `agent_id`s.
+- `ambiguous` — ask the user.
+
+Use `team_id` (existing) or `team_name` + `team_agent_ids` (new) in `accio_submit_task`.
+Session mode creates a `team_new` automation, so the task runs in a fresh team conversation
+with the selected members. Only installed teams are routable; duplicate team names are
+returned as candidates and must be confirmed by `team_id`.
+
+See [docs/TEAM_ROUTING.md](docs/TEAM_ROUTING.md) and
+[Chinese version](docs/TEAM_ROUTING.zh-CN.md).
+
 Interface evidence and upgrade analysis: [docs/ACCIO_INTERFACE_INVESTIGATION.md](docs/ACCIO_INTERFACE_INVESTIGATION.md).
 
 ## CLI
@@ -346,6 +367,8 @@ accio-work-mcp-bridge config       Print MCP config snippets
 accio-work-mcp-bridge dispatch     Trigger the configured Accio automation once
 accio-work-mcp-bridge dispatch-config  Print sanitized dispatcher config
 accio-work-mcp-bridge experts sync|list|resolve  Manage the installed-expert registry
+accio-work-mcp-bridge teams sync|list|resolve  Manage the installed expert-team registry
+accio-work-mcp-bridge route "<task text>"  Recommend expert / existing team / new team
 ```
 
 Environment:
@@ -401,6 +424,8 @@ src/
   tools.js       Tool schemas, validation and handlers
   db.js          SQLite schema, queue transactions, leases
   experts.js     Installed-expert registry and matching
+  teams.js       Installed expert-team registry and matching
+  router.js      Expert vs existing-team vs new-team decision
   client.js      Reusable MCP stdio client (tests, demo, scripts)
   cli.js         Human-facing CLI
 scripts/
@@ -409,8 +434,9 @@ scripts/
   print-config.mjs  Absolute-path config generator
 test/
   bridge.test.mjs   5 queue integration tests
-  dispatch.test.mjs 7 dispatcher tests (mock Gateway/Webhook/session)
+  dispatch.test.mjs 8 dispatcher tests (mock Gateway/Webhook/session/team)
   experts.test.mjs  2 expert-routing tests
+  teams.test.mjs    4 expert-team routing tests
 docs/               Architecture, protocol, setup guides, expert routing
 examples/           Config snippets and scheduled-task prompts
 ```

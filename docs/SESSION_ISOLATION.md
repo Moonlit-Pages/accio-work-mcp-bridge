@@ -47,7 +47,8 @@ If any of these is missing, ask the user before dispatching.
 
 `ACCIO_BRIDGE_DISPATCH_MODE=session` is the session factory for new tasks: it creates a new
 conversation for the selected `expert_id`, creates a one-off automation bound to it, and
-runs it. Use it for new tasks.
+runs it. For a team task it creates a fresh `team_new` session from the selected team's
+member composition. Use it for new tasks.
 
 `ACCIO_BRIDGE_DISPATCH_MODE=gateway` only wakes one preconfigured automation. That
 automation may be bound to an **existing conversation**, so it is for continuations or for

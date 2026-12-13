@@ -76,7 +76,7 @@ export function expertsCachePath(env = process.env) {
   return path.join(resolveBridgeHome(), 'experts.json');
 }
 
-function currentSpaceDir() {
+export function currentAccioSpaceDir() {
   const state = readJson(path.join(os.homedir(), '.accio', 'state', 'current-space.json'));
   if (state?.accountId) {
     const directory =
@@ -162,7 +162,7 @@ async function fetchHubItems() {
  * marketplace metadata. Only installed agents can actually receive a task.
  */
 export async function syncExpertRegistry(env = process.env) {
-  const spaceDir = currentSpaceDir();
+  const spaceDir = currentAccioSpaceDir();
   if (!spaceDir) throw new Error('Accio space directory not found');
 
   const agentsDir = path.join(spaceDir, 'agents');

@@ -56,6 +56,8 @@ Usage:
   accio-work-mcp-bridge dispatch     Trigger the configured Accio automation once.
   accio-work-mcp-bridge dispatch-config  Print sanitized dispatch configuration.
   accio-work-mcp-bridge experts sync|list|resolve  Manage the installed-expert registry.
+  accio-work-mcp-bridge teams sync|list|resolve  Manage the installed expert-team registry.
+  accio-work-mcp-bridge route "<task text>"  Recommend expert, existing team or new team.
   accio-work-mcp-bridge --version    Print version.
   accio-work-mcp-bridge --help       Show this help.
 
@@ -312,6 +314,94 @@ async function commandExperts({ flags, positional }) {
   process.exit(2);
 }
 
+async function commandTeams({ flags, positional }) {
+  const action = positional[0] ?? 'list';
+  const { findTeam, loadTeamRegistry, publicTeam, resolveTeams, syncTeamRegistry } = await import('./teams.js');
+
+  if (action === 'sync') {
+    const registry = await syncTeamRegistry();
+    process.stdout.write(
+      JSON.stringify(
+        {
+          ok: true,
+          synced_at: registry.synced_at,
+          space_dir: registry.space_dir,
+          teams: registry.teams.length
+        },
+        null,
+        2
+      ) + '\n'
+    );
+    return;
+  }
+
+  const registry = await loadTeamRegistry({ refresh: flags.refresh === true });
+
+  if (action === 'resolve') {
+    const query = positional.slice(1).join(' ');
+    if (!query.trim()) {
+      process.stderr.write('Usage: accio-work-mcp-bridge teams resolve "<task text>"\n');
+      process.exit(2);
+    }
+    const result = resolveTeams(query, registry, { limit: Number(flags.limit ?? 5) });
+    process.stdout.write(
+      JSON.stringify(
+        {
+          query,
+          recommended: publicTeam(result.recommended),
+          ambiguous: result.ambiguous,
+          reason: result.reason,
+          candidates: result.candidates.map(publicTeam)
+        },
+        null,
+        2
+      ) + '\n'
+    );
+    return;
+  }
+
+  if (action === 'list') {
+    if (flags.json) {
+      process.stdout.write(JSON.stringify(registry, null, 2) + '\n');
+      return;
+    }
+    process.stdout.write(`synced_at=${registry.synced_at} teams=${registry.teams.length}\n`);
+    for (const team of registry.teams) {
+      process.stdout.write(
+        [
+          team.team_id,
+          team.name.padEnd(24),
+          `${team.member_ids.length} members`,
+          team.lead_agent_id
+        ].join('  ') + '\n'
+      );
+    }
+    return;
+  }
+
+  process.stderr.write('Usage: accio-work-mcp-bridge teams sync|list|resolve "<task text>"\n');
+  process.exit(2);
+}
+
+async function commandRoute({ positional }) {
+  const query = positional.join(' ');
+  if (!query.trim()) {
+    process.stderr.write('Usage: accio-work-mcp-bridge route "<task text>"\n');
+    process.exit(2);
+  }
+  const [{ loadExpertRegistry }, { loadTeamRegistry }, { routeTask }] = await Promise.all([
+    import('./experts.js'),
+    import('./teams.js'),
+    import('./router.js')
+  ]);
+  const [expertRegistry, teamRegistry] = await Promise.all([
+    loadExpertRegistry(),
+    loadTeamRegistry()
+  ]);
+  const result = routeTask({ query }, { expertRegistry, teamRegistry });
+  process.stdout.write(JSON.stringify({ query, ...result }, null, 2) + '\n');
+}
+
 async function main() {
   const { flags, positional } = parseFlags(rawArgs);
 
@@ -347,6 +437,12 @@ async function main() {
       break;
     case 'experts':
       await commandExperts({ flags, positional });
+      break;
+    case 'teams':
+      await commandTeams({ flags, positional });
+      break;
+    case 'route':
+      await commandRoute({ positional });
       break;
     case '--version':
     case '-v':

@@ -63,6 +63,23 @@ Before submitting to `accio-work-bridge`:
 
 See `docs/EXPERT_ROUTING.md` for the full policy.
 
+## Team selection for Accio Work
+
+Before submitting a multi-capability task:
+
+1. Call `accio_route_task` (after `accio_resolve_expert` if you need more detail).
+2. `decision: "expert"` → submit the recommended `expert_id`.
+3. `decision: "existing_team"` → submit the recommended `team_id`. The bridge reuses the
+   team's member composition but creates a fresh team session; it does not reuse the old
+   conversation.
+4. `decision: "new_team"` → confirm the proposed name, lead and `agent_ids`, then submit
+   `team_name` + `team_agent_ids` (+ optional `team_lead_agent_id`).
+5. `ambiguous` → show the candidates to the user and ask. Do not guess; duplicate team names
+   require an explicit `team_id`.
+
+Team tasks require `ACCIO_BRIDGE_DISPATCH_MODE=session`; gateway mode rejects them. See
+`docs/TEAM_ROUTING.md`.
+
 See `docs/SESSION_ISOLATION.md` for the full policy and audit checklist.
 ```
 

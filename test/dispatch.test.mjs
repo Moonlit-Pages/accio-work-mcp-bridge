@@ -264,3 +264,69 @@ test('session dispatch creates a new conversation and automation for the selecte
     fs.rmSync(promptFile, { force: true });
   }
 });
+
+test('team session dispatch creates a team_new automation without a DM conversation', async () => {
+  const requests = [];
+  const server = http.createServer((req, res) => {
+    let body = '';
+    req.on('data', (chunk) => { body += chunk; });
+    req.on('end', () => {
+      let parsed = null;
+      try { parsed = body ? JSON.parse(body) : null; } catch {}
+      requests.push({ url: req.url, body: parsed });
+      if (req.url === '/automations') {
+        res.writeHead(201, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ success: true, data: { id: 'cron-team-session' } }));
+        return;
+      }
+      if (req.url === '/automations/cron-team-session/run') {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ success: true, data: { status: 'ok' } }));
+        return;
+      }
+      res.writeHead(404, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ success: false }));
+    });
+  });
+  const port = await listen(server);
+  const promptFile = path.join(os.tmpdir(), `accio-team-prompt-${process.pid}.md`);
+  fs.writeFileSync(promptFile, 'team worker prompt');
+  try {
+    const result = await dispatchTask(
+      {
+        id: 'task-team',
+        title: 'SEO and listing team task',
+        metadata: {
+          team_name: 'SEO Team',
+          team_lead_agent_id: 'MID-A',
+          team_agent_ids: ['MID-A', 'MID-B', 'MID-C']
+        }
+      },
+      {
+        env: {
+          ACCIO_BRIDGE_DISPATCH_MODE: 'session',
+          ACCIO_GATEWAY_URL: `http://127.0.0.1:${port}`,
+          ACCIO_GATEWAY_USER: 'phoenix',
+          ACCIO_GATEWAY_PASSWORD: 'secret',
+          ACCIO_BRIDGE_WORKER_PROMPT_FILE: promptFile
+        }
+      }
+    );
+    assert.equal(result.ok, true);
+    assert.equal(result.mode, 'session');
+    assert.equal(result.team_name, 'SEO Team');
+    assert.equal(result.lead_agent_id, 'MID-A');
+    assert.deepEqual(result.agent_ids, ['MID-A', 'MID-B', 'MID-C']);
+    assert.equal(result.automation_id, 'cron-team-session');
+
+    assert.equal(requests.some((entry) => entry.url === '/conversation'), false);
+    const automation = requests.find((entry) => entry.url === '/automations');
+    assert.equal(automation.body.target.type, 'team_new');
+    assert.equal(automation.body.target.leadAgentId, 'MID-A');
+    assert.deepEqual(automation.body.target.agentIds, ['MID-A', 'MID-B', 'MID-C']);
+    assert.equal(automation.body.prompt, 'team worker prompt');
+  } finally {
+    await close(server);
+    fs.rmSync(promptFile, { force: true });
+  }
+});

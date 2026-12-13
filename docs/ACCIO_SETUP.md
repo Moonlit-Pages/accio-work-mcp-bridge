@@ -32,7 +32,7 @@ Menu labels vary slightly between Accio versions; look for **MCP**, **Connectors
      ACCIO_BRIDGE_HOME=C:\Users\you\.accio-work-bridge
      ```
 4. Save and run **Test connection**.
-5. Expect **12 tools** and a connected status.
+5. Expect **13 tools** and a connected status.
 
 If your Accio version has only a single “command” field, enter:
 
@@ -55,7 +55,7 @@ Expected output ends with:
 ```json
 {
   "connected": true,
-  "toolCount": 12
+  "toolCount": 13
 }
 ```
 
@@ -119,6 +119,18 @@ Use `accio_resolve_expert` from OpenCode. Only an exact/strong expert-name match
 exact `expert_id` (or exact `expert_name`) and preserve `required_skill` verbatim. Unknown
 experts are rejected; never substitute another expert. Only installed experts in the
 current space are routable. See [EXPERT_ROUTING.md](EXPERT_ROUTING.md).
+
+For multi-capability work, sync teams and let `accio_route_task` decide between one expert,
+an existing team, or a new team:
+
+```bash
+node src/cli.js teams sync
+node src/cli.js teams list
+node src/cli.js route "国际站SEO优化 做SEO和发品"
+```
+
+Only installed teams are routable; duplicate names require `team_id`. See
+[TEAM_ROUTING.md](TEAM_ROUTING.md).
 
 ### Session isolation first
 

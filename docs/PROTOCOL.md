@@ -16,7 +16,7 @@ The server implements MCP over stdio using newline-delimited JSON-RPC 2.0. It is
 | `initialize` | Returns protocol version, capabilities, server info and usage instructions. |
 | `notifications/initialized` | No response. |
 | `ping` | Returns `{}`. |
-| `tools/list` | Returns all 12 tools with JSON Schemas. |
+| `tools/list` | Returns all 13 tools with JSON Schemas. |
 | `tools/call` | Executes a tool. Business failures are returned as `isError: true` with a JSON text payload. |
 | `resources/list` | Empty list. |
 | `resources/templates/list` | Empty list. |
@@ -57,6 +57,8 @@ Business errors are normal MCP tool results:
 | `EXPERT_NOT_FOUND` | `expert_id` / `expert_name` is not an installed expert. |
 | `EXPERT_REGISTRY_UNAVAILABLE` | Expert registry could not be synced or loaded. |
 | `EXPERT_REGISTRY_EMPTY` | No installed experts found in the current Accio space. |
+| `TEAM_NOT_FOUND` | `team_id` / `team_name` is not an installed team. |
+| `TEAM_REGISTRY_UNAVAILABLE` | Expert-team registry could not be synced or loaded. |
 | `INTERNAL_ERROR` | Unexpected failure. |
 
 ## Tools
@@ -65,9 +67,9 @@ Business errors are normal MCP tool results:
 
 Required: `title`, `instructions`.
 
-Optional: `acceptance_criteria`, `workspace`, `priority` (0–100, default 50), `parent_id`, `due_at` (ISO-8601), `metadata` (object), `idempotency_key`, `actor` (default `opencode`), `expert_id`, `expert_name`, `required_skill`.
+Optional: `acceptance_criteria`, `workspace`, `priority` (0–100, default 50), `parent_id`, `due_at` (ISO-8601), `metadata` (object), `idempotency_key`, `actor` (default `opencode`), `expert_id`, `expert_name`, `required_skill`, `team_id`, `team_name`, `team_agent_ids`, `team_lead_agent_id`.
 
-`expert_id` / `expert_name` are validated against the installed-expert registry. An unknown expert returns `EXPERT_NOT_FOUND`; the bridge never silently substitutes another expert. `required_skill` is preserved verbatim in task metadata.
+`expert_id` / `expert_name` are validated against the installed-expert registry. `team_id` / `team_name` are validated against the installed expert-team registry; `team_agent_ids` creates a new team with at least two installed experts. Expert and team selections are mutually exclusive. Unknown selections return `EXPERT_NOT_FOUND` / `TEAM_NOT_FOUND`; the bridge never silently substitutes another worker. `required_skill` is preserved verbatim in task metadata.
 
 Returns the created task, including `task_id` and `status: "pending"`. Reusing an `idempotency_key` returns the original task with `deduplicated: true`. The response also includes the resolved `expert` and a best-effort `dispatch` object:
 
@@ -85,6 +87,16 @@ Required: `query` (task title plus goal, platform, artifact and constraints). Op
 Returns `recommended` only for an exact or strong expert-name match; otherwise
 `ambiguous: true` and a candidate list. The caller must ask the user to choose. Only
 installed experts in the current Accio space are returned.
+
+### `accio_route_task`
+
+Required: `query`. Optional: `expert_id`, `team_id`, `team_name`, `team_agent_ids`,
+`force_mode` (`auto` | `expert` | `existing_team` | `new_team`), `refresh`.
+
+Decides between one expert, an existing team's composition, and a newly composed team.
+`existing_team` returns the team's `lead_agent_id` and `member_ids`; `new_team` returns a
+suggested name, lead and member IDs. `ambiguous` must be confirmed by the user. Team tasks
+require session dispatch; gateway mode rejects them.
 
 ### `accio_get_status`
 
@@ -253,3 +265,4 @@ Schema version is stored in `PRAGMA user_version` (currently `1`).
 | `ACCIO_BRIDGE_EXPERT_AUTOMATIONS` | unset | JSON map of `expert_id` → automation id for gateway mode. |
 | `ACCIO_BRIDGE_AGENT_ID` | unset | Fixed automation agent; mismatched expert is rejected. |
 | `ACCIO_BRIDGE_EXPERTS_FILE` | `<home>/experts.json` | Expert registry cache path. |
+| `ACCIO_BRIDGE_TEAMS_FILE` | `<home>/teams.json` | Expert-team registry cache path. |

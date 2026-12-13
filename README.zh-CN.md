@@ -95,6 +95,7 @@ stateDiagram-v2
 | --- | --- | --- |
 | `accio_review_task` | OpenCode / Codex | 记录独立审核结论、检查清单和意见。 |
 | `accio_resolve_expert` | OpenCode / Codex | 对已安装专家排名，返回精确 `expert_id`；歧义时必须由用户选择。 |
+| `accio_route_task` | OpenCode / Codex | 判断单专家 / 现有专家团 / 新建专家团，返回明确 ID 和理由。 |
 | `accio_list_tasks` | 任意 | 按状态、Worker、父任务过滤任务列表。 |
 | `accio_health` | 任意 | 返回版本、数据库路径、任务计数和运行信息。 |
 
@@ -115,7 +116,7 @@ git clone https://github.com/Moonlit-Pages/accio-work-mcp-bridge.git
 cd accio-work-mcp-bridge
 
 node src/cli.js doctor      # 检查 Node 版本、数据库完整性和队列状态
-npm test                    # 14 个测试：队列 + 触发器 + 专家路由
+npm test                    # 19 个测试：队列 + 触发器 + 专家 + 专家团
 npm run demo                # 完整演示：下发 -> 领取 -> 进度 -> 结果 -> 审核
 node src/cli.js config      # 输出本机绝对路径的 MCP 配置片段
 node src/cli.js experts sync # 同步当前 Accio 空间已安装专家
@@ -176,7 +177,7 @@ node src/cli.js experts sync # 同步当前 Accio 空间已安装专家
    ACCIO_BRIDGE_HOME=C:\Users\you\.accio-work-bridge
    ```
 
-6. 保存并执行连接测试，应显示 **12 个工具**。
+6. 保存并执行连接测试，应显示 **13 个工具**。
 
 **方式 B：本地 Gateway 脚本（尽力而为）**
 
@@ -326,6 +327,21 @@ Accio 有很多已安装专家和个人专家。不要猜：
 只有当前 Accio 空间里已安装的专家可路由。详见
 [docs/EXPERT_ROUTING.zh-CN.md](docs/EXPERT_ROUTING.zh-CN.md)（[English](docs/EXPERT_ROUTING.md)）。
 
+### 专家团路由
+
+Accio 还有**专家团**，由可复用的成员组合构成。`accio_route_task` 返回：
+
+- `expert` — 单专家足够。
+- `existing_team` — 已安装专家团的成员覆盖任务能力；桥用这些成员新建团队会话。
+- `new_team` — 现有专家团覆盖不足；桥建议团队名、负责人和成员 `agent_id`。
+- `ambiguous` — 需要用户确认。
+
+提交任务时用 `team_id`（现有专家团）或 `team_name` + `team_agent_ids`（新建专家团）。
+session 模式会创建 `team_new` 自动化，在新团队会话中执行。只有已安装专家团可路由；
+同名专家团会作为候选返回，必须用 `team_id` 确认。
+
+详见 [docs/TEAM_ROUTING.zh-CN.md](docs/TEAM_ROUTING.zh-CN.md)（[English](docs/TEAM_ROUTING.md)）。
+
 接口证据与升级分析见 [docs/ACCIO_INTERFACE_INVESTIGATION.md](docs/ACCIO_INTERFACE_INVESTIGATION.md)。
 
 ## CLI
@@ -342,6 +358,8 @@ accio-work-mcp-bridge config       输出 MCP 配置片段
 accio-work-mcp-bridge dispatch     手动触发一次已配置的 Accio 自动化
 accio-work-mcp-bridge dispatch-config  输出脱敏后的触发器配置
 accio-work-mcp-bridge experts sync|list|resolve  管理已安装专家注册表
+accio-work-mcp-bridge teams sync|list|resolve  管理已安装专家团注册表
+accio-work-mcp-bridge route "<任务文本>"  推荐单专家 / 现有专家团 / 新建专家团
 ```
 
 环境变量：
@@ -397,6 +415,8 @@ src/
   tools.js       工具 schema、参数校验、处理函数
   db.js          SQLite 表结构、队列事务、租约
   experts.js     已安装专家注册表与匹配
+  teams.js       已安装专家团注册表与匹配
+  router.js      单专家 / 现有专家团 / 新建专家团决策
   client.js      可复用的 MCP stdio 客户端（测试、演示、脚本）
   cli.js         人类可用的命令行
 scripts/
@@ -405,8 +425,9 @@ scripts/
   print-config.mjs  生成绝对路径配置
 test/
   bridge.test.mjs   5 个队列集成测试
-  dispatch.test.mjs 7 个触发器测试（模拟 Gateway/Webhook/session）
+  dispatch.test.mjs 8 个触发器测试（模拟 Gateway/Webhook/session/team）
   experts.test.mjs  2 个专家路由测试
+  teams.test.mjs    4 个专家团路由测试
 docs/               架构、协议、接入指南、专家路由
 examples/           配置片段和定时任务提示词
 ```

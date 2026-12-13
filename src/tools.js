@@ -21,6 +21,8 @@ import {
   publicExpert,
   resolveExperts
 } from './experts.js';
+import { findTeam, loadTeamRegistry, publicTeam, resolveTeams } from './teams.js';
+import { routeTask } from './router.js';
 
 const MAX_RESULT_BYTES = (() => {
   const configured = Number(process.env.ACCIO_BRIDGE_MAX_RESULT_BYTES);
@@ -131,6 +133,107 @@ export function buildTools(store) {
   // ---------------------------------------------------------------------------
   // Orchestrator tools (OpenCode / Codex)
   // ---------------------------------------------------------------------------
+
+  tools.push({
+    name: 'accio_route_task',
+    title: 'Choose expert or expert team',
+    description:
+      'Decide whether a task should go to one installed expert, an existing Accio expert team, or a newly composed team. Uses exact/strong name matches and multi-capability signals; returns an explicit decision with candidate IDs. Ambiguous decisions must be confirmed by the user.',
+    annotations: {
+      title: 'Choose expert or expert team',
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false
+    },
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        query: {
+          type: 'string',
+          minLength: 1,
+          description: 'Task title plus goal, platform, required capabilities and deliverables.'
+        },
+        expert_id: {
+          type: 'string',
+          description: 'Force a specific installed expert (from accio_resolve_expert).'
+        },
+        team_id: {
+          type: 'string',
+          description: 'Force a specific existing team (from teams list).'
+        },
+        team_name: {
+          type: 'string',
+          description: 'Exact existing team name, or the name for a proposed new team.'
+        },
+        team_agent_ids: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'Explicit member agent IDs for a new team (at least two installed experts).'
+        },
+        force_mode: {
+          type: 'string',
+          enum: ['auto', 'expert', 'existing_team', 'new_team'],
+          default: 'auto'
+        },
+        refresh: { type: 'boolean', default: false }
+      },
+      required: ['query']
+    },
+    async handler(args) {
+      const input = asArgs(args);
+      const query = readString(input, 'query', { required: true });
+      const refresh = readBoolean(input, 'refresh');
+      let expertRegistry;
+      let teamRegistry;
+      try {
+        [expertRegistry, teamRegistry] = await Promise.all([
+          loadExpertRegistry({ refresh }),
+          loadTeamRegistry({ refresh })
+        ]);
+      } catch (error) {
+        fail('EXPERT_REGISTRY_UNAVAILABLE', String(error?.message ?? error), {
+          hint: 'Run `node src/cli.js experts sync` and `node src/cli.js teams sync`.'
+        });
+      }
+
+      const teamAgentIds = Array.isArray(input.team_agent_ids)
+        ? input.team_agent_ids.filter((id) => typeof id === 'string' && id.trim())
+        : [];
+      if (teamAgentIds.length) {
+        const missing = teamAgentIds.filter((id) => !findExpert(expertRegistry, id));
+        if (missing.length) {
+          fail('EXPERT_NOT_FOUND', `Unknown new-team member(s): ${missing.join(', ')}`);
+        }
+        if (teamAgentIds.length < 2) {
+          fail('INVALID_ARGUMENT', 'A new team requires at least two installed experts');
+        }
+      }
+
+      const result = routeTask(
+        {
+          query,
+          expert_id: readOptionalString(input, 'expert_id'),
+          team_id: readOptionalString(input, 'team_id'),
+          team_name: readOptionalString(input, 'team_name'),
+          team_agent_ids: teamAgentIds,
+          force_mode: readOptionalString(input, 'force_mode') ?? 'auto'
+        },
+        { expertRegistry, teamRegistry }
+      );
+
+      return publicSummary({
+        query,
+        ...result,
+        registry: {
+          experts: expertRegistry.experts?.length ?? 0,
+          teams: teamRegistry.teams?.length ?? 0,
+          synced_at: expertRegistry.synced_at
+        }
+      });
+    }
+  });
 
   tools.push({
     name: 'accio_resolve_expert',
@@ -255,6 +358,24 @@ export function buildTools(store) {
           description:
             'Exact skill identifier the worker must use, when the user named one. Preserved verbatim in metadata and the task brief.'
         },
+        team_id: {
+          type: 'string',
+          description:
+            'Existing Accio expert-team id (team conversation id) from accio_route_task. Cannot be combined with expert_id.'
+        },
+        team_name: {
+          type: 'string',
+          description: 'Exact existing team name, or the name for a new team.'
+        },
+        team_agent_ids: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'Member agent IDs for a new team (at least two installed experts).'
+        },
+        team_lead_agent_id: {
+          type: 'string',
+          description: 'Optional lead agent id for a new team; defaults to the first member.'
+        },
         due_at: {
           type: 'string',
           description: 'Optional ISO-8601 deadline, for example 2026-12-31T18:00:00+08:00.'
@@ -290,8 +411,16 @@ export function buildTools(store) {
       const expertId = readOptionalString(input, 'expert_id');
       const expertName = readOptionalString(input, 'expert_name');
       const requiredSkill = readOptionalString(input, 'required_skill');
+      const teamId = readOptionalString(input, 'team_id');
+      const teamName = readOptionalString(input, 'team_name');
+      const teamAgentIds = Array.isArray(input.team_agent_ids)
+        ? input.team_agent_ids.filter((id) => typeof id === 'string' && id.trim())
+        : [];
+      const teamLeadAgentId = readOptionalString(input, 'team_lead_agent_id');
 
       let expert = null;
+      let team = null;
+
       if (expertId || expertName) {
         let registry;
         try {
@@ -314,6 +443,71 @@ export function buildTools(store) {
         }
       }
 
+      if (teamId) {
+        let teamRegistry;
+        try {
+          teamRegistry = await loadTeamRegistry();
+        } catch (error) {
+          fail('TEAM_REGISTRY_UNAVAILABLE', String(error?.message ?? error), {
+            hint: 'Run `node src/cli.js teams sync` on the desktop.'
+          });
+        }
+        team = findTeam(teamRegistry, teamId);
+        if (!team) {
+          fail('TEAM_NOT_FOUND', `No installed Accio team matches '${teamId}'`, {
+            requested: teamId,
+            hint: 'Call accio_route_task and use the exact team_id.'
+          });
+        }
+      } else if (teamAgentIds.length) {
+        if (teamAgentIds.length < 2) {
+          fail('INVALID_ARGUMENT', 'A new team requires at least two installed experts');
+        }
+        let registry;
+        try {
+          registry = await loadExpertRegistry();
+        } catch (error) {
+          fail('EXPERT_REGISTRY_UNAVAILABLE', String(error?.message ?? error));
+        }
+        const members = teamAgentIds.map((id) => findExpert(registry, id));
+        const missing = teamAgentIds.filter((_, index) => !members[index]);
+        if (missing.length) {
+          fail('EXPERT_NOT_FOUND', `Unknown new-team member(s): ${missing.join(', ')}`);
+        }
+        if (teamLeadAgentId && !members.some((member) => member.expert_id === teamLeadAgentId)) {
+          fail('INVALID_ARGUMENT', 'team_lead_agent_id must be one of team_agent_ids');
+        }
+        team = {
+          team_id: null,
+          name: teamName ?? `Bridge team: ${title.slice(0, 60)}`,
+          lead_agent_id: teamLeadAgentId ?? members[0].expert_id,
+          member_ids: members.map((member) => member.expert_id),
+          members: members.map((member) => ({
+            agent_id: member.expert_id,
+            name: member.name,
+            role: member.expert_id === (teamLeadAgentId ?? members[0].expert_id) ? 'owner' : 'member'
+          }))
+        };
+      } else if (teamName) {
+        let teamRegistry;
+        try {
+          teamRegistry = await loadTeamRegistry();
+        } catch (error) {
+          fail('TEAM_REGISTRY_UNAVAILABLE', String(error?.message ?? error));
+        }
+        team = findTeam(teamRegistry, teamName);
+        if (!team) {
+          fail(
+            'TEAM_NOT_FOUND',
+            `No installed Accio team matches '${teamName}'; supply team_agent_ids to create a new team.`
+          );
+        }
+      }
+
+      if (expert && team) {
+        fail('INVALID_ARGUMENT', 'Use either expert_id/expert_name or a team selection, not both');
+      }
+
       const mergedMetadata = {
         ...(metadata ?? {}),
         ...(expert
@@ -321,6 +515,14 @@ export function buildTools(store) {
               expert_id: expert.expert_id,
               expert_name: expert.name,
               expert_agent_type: expert.agent_type
+            }
+          : {}),
+        ...(team
+          ? {
+              team_id: team.team_id ?? null,
+              team_name: team.name,
+              team_lead_agent_id: team.lead_agent_id,
+              team_agent_ids: team.member_ids
             }
           : {}),
         ...(requiredSkill ? { required_skill: requiredSkill } : {})
@@ -354,6 +556,7 @@ export function buildTools(store) {
         deduplicated: created.deduplicated,
         task: created.task,
         expert: publicExpert(expert),
+        team: publicTeam(team),
         dispatch,
         next:
           'The Accio Work worker will claim this task on its next scheduled run. Poll accio_get_status or accio_get_result.'
