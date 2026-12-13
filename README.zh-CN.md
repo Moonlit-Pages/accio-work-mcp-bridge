@@ -283,6 +283,15 @@ OpenCode 不应只读这段文字。它要自己重跑测试、检查 diff，然
 
 更细的设计见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) 和 [docs/PROTOCOL.md](docs/PROTOCOL.md)。
 
+### 会话隔离
+
+Accio 会保留会话记忆。**新任务**必须下发到**新的 Accio 会话**；只有真正的继续任务
+（有 `parent_id`，且目标、范围、交付物连续）才复用原会话。无法判断时先询问用户。
+不得把无关任务或独立验收标准混在同一会话。Gateway/Webhook 触发器只是唤醒机制，不是
+会话工厂；绑定固定会话的自动化不得领取无关的新任务。
+
+详见 [docs/SESSION_ISOLATION.zh-CN.md](docs/SESSION_ISOLATION.zh-CN.md)（[English](docs/SESSION_ISOLATION.md)）。
+
 接口证据与升级分析见 [docs/ACCIO_INTERFACE_INVESTIGATION.md](docs/ACCIO_INTERFACE_INVESTIGATION.md)。
 
 ## CLI

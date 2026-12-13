@@ -29,6 +29,25 @@ Procedure:
 
 Never approve without verification. Never put credentials in a task brief.
 Never review a task claimed by the same identity.
+
+## Session isolation for Accio Work
+
+Before dispatching, classify the request:
+
+- **New task** (new goal, new deliverable, no `parent_id`, different product/repo/topic):
+  create a **new Accio conversation** first. Do not dispatch into an existing conversation.
+- **Continuation** (same `parent_id`, same goal/scope/deliverable, rework/retry/publish):
+  reuse the same conversation.
+- **Uncertain**: ask the user before dispatching. Do not silently reuse or silently create.
+
+Never put unrelated tasks or independent acceptance criteria in one conversation.
+Preserve identifiers, paths, commands and `@file` references exactly.
+
+If a new conversation cannot be created, state the limitation and the recommended
+alternative; do not silently reuse an old conversation. A fixed-conversation dispatcher
+automation is a wake-up mechanism, not a session factory.
+
+See `docs/SESSION_ISOLATION.md` for the full policy and audit checklist.
 ```
 
 Optional: distinguish sessions in the audit trail.

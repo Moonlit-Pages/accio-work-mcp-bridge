@@ -104,6 +104,22 @@ node src/cli.js summary
 
 ## Create the scheduled worker task
 
+### Session isolation first
+
+Accio keeps conversation memory. Before configuring or triggering the worker:
+
+- **New task:** create a **new conversation** with the target agent (for example
+  国际站生意助手) and create/bind the automation or run the prompt there. Do not reuse an
+  old conversation just because the agent/store match.
+- **Continuation:** reuse the same conversation only with a `parent_id` and the same goal,
+  scope and deliverable.
+- **Uncertain:** ask the user. Do not guess.
+
+A dispatcher automation bound to a fixed conversation is a wake-up mechanism, not a
+session factory. Do not let it claim an unrelated new task. If you cannot create a new
+conversation, report the limitation and the alternative instead of silently reusing the old
+one. Full policy: [SESSION_ISOLATION.md](SESSION_ISOLATION.md).
+
 The worker is driven by an Accio recurring task. Each run is a short, bounded agent session.
 
 1. In Accio Work, open **Scheduled tasks / 定时任务**.

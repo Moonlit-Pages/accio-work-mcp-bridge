@@ -5,6 +5,16 @@ All notable changes to this project are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- Session isolation policy (`docs/SESSION_ISOLATION.md`, Chinese version) and an
+  orchestrator `AGENTS.md` snippet: new tasks get a new Accio conversation, only genuine
+  continuations reuse a conversation, and uncertain requests require user confirmation.
+- Documented that fixed-conversation dispatcher automations are wake-up mechanisms, not
+  session factories, and must not claim unrelated new tasks.
+
 ## [1.1.0] - 2026-12-13
 
 ### Added

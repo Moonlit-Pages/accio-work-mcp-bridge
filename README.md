@@ -283,6 +283,17 @@ OpenCode then re-runs the tests itself (not just reading the claim), checks the 
 
 More: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and [docs/PROTOCOL.md](docs/PROTOCOL.md).
 
+### Session isolation
+
+Accio keeps conversation memory. Dispatch a **new task** into a **new Accio conversation**;
+reuse a conversation only for a genuine continuation (`parent_id` plus the same goal,
+scope and deliverable). If you cannot tell, ask. Never mix unrelated tasks or acceptance
+criteria in one conversation. The gateway/webhook dispatcher is a wake-up mechanism, not a
+session factory; a fixed-conversation automation must not pick up an unrelated new task.
+
+See [docs/SESSION_ISOLATION.md](docs/SESSION_ISOLATION.md) and the
+[Chinese version](docs/SESSION_ISOLATION.zh-CN.md).
+
 Interface evidence and upgrade analysis: [docs/ACCIO_INTERFACE_INVESTIGATION.md](docs/ACCIO_INTERFACE_INVESTIGATION.md).
 
 ## CLI
