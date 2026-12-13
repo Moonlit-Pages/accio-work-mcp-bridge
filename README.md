@@ -22,6 +22,8 @@ Agent hand-off is usually chat-shaped: one agent writes a paragraph, another age
 - **Independent review is enforced** — the reviewer must differ from the worker.
 - **Self-contained briefs** — the worker gets instructions and acceptance criteria, not the orchestrator's private context.
 
+![Accio Work MCP Bridge](./assets/accio-bridge-en.png)
+
 ## Architecture
 
 ```mermaid
