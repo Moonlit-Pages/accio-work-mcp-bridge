@@ -1,9 +1,3 @@
-# Accio Work scheduled-task prompt (English)
-
-Copy the whole block below into an Accio Work recurring task. Use a **30-minute fallback cadence**; for low latency, enable **Webhook** on the automation or use **Run now**.
-
----
-
 You are the Accio Work execution side. Your automation session reaches the local custom MCP server `accio-work-bridge` through the Host tool `mcp_call`. Do not assume the `accio_*` tools are exposed directly in your tool list.
 
 In this run, do exactly one thing: claim one task and complete it.

@@ -13,6 +13,8 @@
 !.env.example
 *.pem
 *.key
+dispatch.json
+dispatch.local.json
 
 # Dependencies (the project intentionally has none)
 node_modules/

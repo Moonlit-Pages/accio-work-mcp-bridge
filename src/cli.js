@@ -53,6 +53,8 @@ Usage:
   accio-work-mcp-bridge show <task_id>  Show one task. Options: --events, --json
   accio-work-mcp-bridge doctor       Check Node, database integrity and queue health.
   accio-work-mcp-bridge config       Print MCP config snippets for this machine.
+  accio-work-mcp-bridge dispatch     Trigger the configured Accio automation once.
+  accio-work-mcp-bridge dispatch-config  Print sanitized dispatch configuration.
   accio-work-mcp-bridge --version    Print version.
   accio-work-mcp-bridge --help       Show this help.
 
@@ -209,6 +211,36 @@ async function commandConfig() {
   printConfig();
 }
 
+async function commandDispatch({ flags }) {
+  const { dispatchTask } = await import('./dispatch.js');
+  const result = await dispatchTask(
+    { id: flags['task-id'] ?? 'manual', title: 'Manual dispatch' },
+    { reason: 'cli' }
+  );
+  process.stdout.write(JSON.stringify(result, null, 2) + '\n');
+  if (!result.ok) process.exitCode = 1;
+}
+
+async function commandDispatchConfig() {
+  const { loadDispatchConfig } = await import('./dispatch.js');
+  const config = loadDispatchConfig();
+  const safe = {
+    mode: config.mode,
+    enabled: config.enabled,
+    automation_id: config.automationId,
+    gateway_url: config.gatewayUrl,
+    gateway_username: config.gatewayUsername,
+    gateway_credentials_configured: Boolean(config.gatewayPassword),
+    webhook_url_configured: Boolean(config.webhookUrl),
+    webhook_header_names: config.webhookHeaders ? Object.keys(config.webhookHeaders) : [],
+    timeout_ms: config.timeoutMs,
+    config_file: config.filePath,
+    config_file_exists: fs.existsSync(config.filePath),
+    ...(config.fileError ? { error: config.fileError } : {})
+  };
+  process.stdout.write(JSON.stringify(safe, null, 2) + '\n');
+}
+
 async function main() {
   const { flags, positional } = parseFlags(rawArgs);
 
@@ -235,6 +267,12 @@ async function main() {
       break;
     case 'config':
       await commandConfig();
+      break;
+    case 'dispatch':
+      await commandDispatch({ flags });
+      break;
+    case 'dispatch-config':
+      await commandDispatchConfig();
       break;
     case '--version':
     case '-v':

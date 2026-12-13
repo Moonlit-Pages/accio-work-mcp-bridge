@@ -114,7 +114,7 @@ git clone https://github.com/Moonlit-Pages/accio-work-mcp-bridge.git
 cd accio-work-mcp-bridge
 
 node src/cli.js doctor      # 检查 Node 版本、数据库完整性和队列状态
-npm test                    # 5 个集成测试，包含双 MCP 进程
+npm test                    # 11 个测试：队列 + 触发器
 npm run demo                # 完整演示：下发 -> 领取 -> 进度 -> 结果 -> 审核
 node src/cli.js config      # 输出本机绝对路径的 MCP 配置片段
 ```
@@ -196,9 +196,43 @@ Accio 的自动化工具白名单提供 Host 工具 `mcp_call` 用于 MCP 发现
 - [examples/scheduled-task-prompt.zh.md](examples/scheduled-task-prompt.zh.md)
 - [examples/scheduled-task-prompt.en.md](examples/scheduled-task-prompt.en.md)
 
-建议使用 **30 分钟兜底周期**。Accio 对低于 30 分钟的周期提示“高频、消耗更多积分”；其调度器支持分钟级和 `*/5` cron，因此 30 分钟是成本安全的默认值，不是硬限制。需要低延迟时，在自动化上开启 **Webhook**，在 `accio_submit_task` 后触发，或使用界面里的 “Run now” 手动触发。当前桥本身还不会自动发 Webhook，这是建议的下一步升级。
+提示词文件**只有执行正文**，请原样粘贴，不要额外加标题或使用说明，否则 Agent 可能把它理解成“创建另一个定时任务”。
+
+建议使用 **30 分钟兜底周期**。Accio 对低于 30 分钟的周期提示“高频、消耗更多积分”；其调度器支持分钟级和 `*/5` cron，因此 30 分钟是成本安全的默认值，不是硬限制。需要低延迟时，在自动化上开启 **Webhook** 并使用第 4 步的可选触发器，或在界面使用 **Run now** 手动触发。
 
 提示词要求 Accio：每次最多领取一个任务；执行时定期心跳；完成后提交结果；队列为空就立刻结束。建议先保持“单 Worker、每次一个任务”的保守配置。
+
+### 4. 可选：提交后立即唤醒 Accio（P1）
+
+30 分钟周期是可靠兜底。要减少等待，可让桥在 `accio_submit_task` 成功后主动触发该自动化：
+
+```bash
+# Gateway 模式：调用 Accio 本地回环 Gateway 的 POST /automations/:id/run
+export ACCIO_BRIDGE_DISPATCH_MODE=gateway
+export ACCIO_BRIDGE_AUTOMATION_ID=cron-...
+# 可选；省略时自动从 Accio 的 gateway-cli.json 读取
+# export ACCIO_GATEWAY_URL=http://localhost:4097
+# export ACCIO_GATEWAY_USER=phoenix
+# export ACCIO_GATEWAY_PASSWORD=...
+```
+
+或者使用 Accio 自动化的 Webhook：
+
+```bash
+export ACCIO_BRIDGE_DISPATCH_MODE=webhook
+export ACCIO_BRIDGE_WEBHOOK_URL=https://...   # 使用查询令牌时包含完整 token
+# export ACCIO_BRIDGE_WEBHOOK_HEADERS={"x-accio-token":"..."}
+```
+
+触发结果会出现在 `accio_submit_task` 的 `dispatch` 字段：
+
+```json
+{ "attempted": true, "ok": true, "mode": "gateway", "http_status": 200 }
+```
+
+触发器是**尽力而为**：失败不会导致任务创建失败，30 分钟周期仍会兜底领取。`dispatch.json` 和 Webhook token 不要提交到 Git（`.gitignore` 已覆盖 `dispatch.json`）。
+
+完整步骤见 [docs/ACCIO_SETUP.md](docs/ACCIO_SETUP.md#low-latency-dispatch-optional)。
 
 ## 典型流程
 
@@ -262,6 +296,8 @@ accio-work-mcp-bridge list         任务列表（--status、--worker、--limit�
 accio-work-mcp-bridge show <task_id>  查看单个任务（--events、--json）
 accio-work-mcp-bridge doctor       Node / 数据库 / 队列检查
 accio-work-mcp-bridge config       输出 MCP 配置片段
+accio-work-mcp-bridge dispatch     手动触发一次已配置的 Accio 自动化
+accio-work-mcp-bridge dispatch-config  输出脱敏后的触发器配置
 ```
 
 环境变量：
@@ -273,6 +309,8 @@ accio-work-mcp-bridge config       输出 MCP 配置片段
 | `ACCIO_BRIDGE_LOG` | 未设置 | 设为 `debug` 输出 stderr 请求日志。 |
 | `ACCIO_BRIDGE_MAX_RESULT_BYTES` | `8388608` | 单次结果载荷上限。 |
 | `ACCIO_BRIDGE_ALLOW_SELF_REVIEW` | 未设置 | 设为 `1` 关闭独立审核保护（不推荐）。 |
+| `ACCIO_BRIDGE_DISPATCH_MODE` | `off` | `gateway` / `webhook`，提交后唤醒自动化。 |
+| `ACCIO_BRIDGE_AUTOMATION_ID` | 未设置 | Gateway 模式使用的自动化 ID。 |
 
 ## 安全说明
 
@@ -320,7 +358,8 @@ scripts/
   register-accio.mjs 通过本地 Gateway 注册到 Accio
   print-config.mjs  生成绝对路径配置
 test/
-  bridge.test.mjs   5 个集成测试
+  bridge.test.mjs   5 个队列集成测试
+  dispatch.test.mjs 6 个触发器测试（模拟 Gateway/Webhook）
 docs/               架构、协议、接入指南
 examples/           配置片段和定时任务提示词
 ```

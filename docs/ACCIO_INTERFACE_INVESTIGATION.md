@@ -277,7 +277,7 @@ Building a bridge is justified; the current one is the only direct implementatio
 | Deduplication | `idempotency_key` + unique index | Complete |
 | Independent review | `accio_review_task`, self-review guard | Complete |
 | Automation tool access | Prompt used direct `accio_*` names | **Gap — fixed in 1.0.1 with `mcp_call`** |
-| Low-latency wake-up | Polling / long-poll only | **Partial — optional webhook/manual dispatcher** |
+| Low-latency wake-up | Optional gateway/webhook dispatcher (1.1.0) | Implemented; periodic fallback remains |
 | Session continuation | `parent_id` follow-up tasks | Partial by design; live conversation resume not implemented |
 | Cost-safe cadence | Docs recommended 10 minutes | **Changed to 30-minute fallback** |
 | Official interfaces | Custom MCP (official); gateway script (internal) | Good; keep gateway script optional |
@@ -304,17 +304,17 @@ does not mandate Python.
 2. Documentation recommends a 30-minute fallback and explains the credit warning.
 3. README/Docs distinguish the official custom-MCP path from the internal Gateway helper.
 
-### P1 — optional low-latency dispatcher
+### P1 — implemented in 1.1.0
 
-Add a local-only, opt-in dispatcher:
+The bridge now supports an optional low-latency dispatcher:
 
-- Config file outside the repository (`~/.accio-work-mcp-bridge/dispatcher.json`), not in Git.
-- Fields: automation id, webhook URL or local gateway URL, auth mode/token.
-- After `accio_submit_task`, fire-and-forget `POST /automations/:id/run` or the webhook.
-- Failure must never fail task creation; the 30-minute cron remains the fallback.
-- Never log the webhook secret.
-
-This removes the up-to-30-minute wait without changing the queue or tools.
+- `ACCIO_BRIDGE_DISPATCH_MODE=gateway` calls Accio's local
+  `POST /automations/:id/run` with the loopback credential.
+- `ACCIO_BRIDGE_DISPATCH_MODE=webhook` posts to the automation webhook URL.
+- Failure is best-effort and never fails task creation; the 30-minute cron remains
+  the fallback.
+- Secrets live in environment variables or `~/.accio-work-bridge/dispatch.json`,
+  which is outside Git.
 
 ### P2 — session metadata
 

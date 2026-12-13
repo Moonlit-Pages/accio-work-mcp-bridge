@@ -20,6 +20,8 @@ Task briefs, results, artifacts metadata and review comments are stored in plain
 
 `scripts/register-accio.mjs` reads Accio's local gateway credential file at runtime. It does not copy, log or persist the credential. The repository contains no credential.
 
+The optional dispatcher (`dispatch.json`, `ACCIO_GATEWAY_PASSWORD`, webhook tokens) can contain credentials. Keep the config outside Git, restrict its file permissions, and never paste webhook tokens into task briefs or logs. `dispatch.json` is ignored by `.gitignore`; `dispatch-config` only reports whether credentials are configured, never their values.
+
 ## Untrusted worker output
 
 Treat everything returned by the worker as untrusted data:

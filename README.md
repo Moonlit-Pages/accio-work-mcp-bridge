@@ -114,7 +114,7 @@ git clone https://github.com/Moonlit-Pages/accio-work-mcp-bridge.git
 cd accio-work-mcp-bridge
 
 node src/cli.js doctor      # Node version, DB integrity, queue health
-npm test                    # 5 integration tests, including two MCP processes
+npm test                    # 11 tests: queue + dispatcher
 npm run demo                # full submit -> claim -> progress -> result -> review
 node src/cli.js config      # absolute-path config snippets for this machine
 ```
@@ -196,9 +196,43 @@ In Accio Work, create a recurring task with the prompt from:
 - [examples/scheduled-task-prompt.zh.md](examples/scheduled-task-prompt.zh.md)
 - [examples/scheduled-task-prompt.en.md](examples/scheduled-task-prompt.en.md)
 
-Use a 30-minute fallback cadence. Accio warns that intervals below 30 minutes consume more credits; its scheduler supports minute-level and `*/5` cron expressions, so 30 minutes is a cost-safe default, not a hard limit. For low latency, enable **Webhook** access on the automation and trigger it after `accio_submit_task`; a manual **Run now** also works. The current bridge does not send the webhook itself; that is the recommended next upgrade.
+The files contain **only** the automation prompt; paste them as-is without adding a title or usage note.
+
+Use a 30-minute fallback cadence. Accio warns that intervals below 30 minutes consume more credits; its scheduler supports minute-level and `*/5` cron expressions, so 30 minutes is a cost-safe default, not a hard limit. For low latency, enable **Webhook** access on the automation and use the optional dispatcher in step 4, or trigger it manually with **Run now**.
 
 The prompt tells Accio to claim at most one task, execute it, heartbeat, submit a result, and do nothing when the queue is empty. Keep “one active task per run”; the bridge is deliberately conservative about concurrency.
+
+### 4. Optional: wake Accio immediately (P1)
+
+The 30-minute automation is the reliable fallback. To remove most of the wait, let the bridge trigger the automation after `accio_submit_task`:
+
+```bash
+# Gateway mode: calls POST /automations/:id/run on Accio's loopback Gateway.
+export ACCIO_BRIDGE_DISPATCH_MODE=gateway
+export ACCIO_BRIDGE_AUTOMATION_ID=cron-...
+# Optional; auto-discovered from Accio's gateway-cli.json when omitted:
+# export ACCIO_GATEWAY_URL=http://localhost:4097
+# export ACCIO_GATEWAY_USER=phoenix
+# export ACCIO_GATEWAY_PASSWORD=...
+```
+
+or use an Accio automation Webhook:
+
+```bash
+export ACCIO_BRIDGE_DISPATCH_MODE=webhook
+export ACCIO_BRIDGE_WEBHOOK_URL=https://...   # full URL including token if the mode uses one
+# export ACCIO_BRIDGE_WEBHOOK_HEADERS={"x-accio-token":"..."}
+```
+
+The result is reported in the `dispatch` field of `accio_submit_task`:
+
+```json
+{ "attempted": true, "ok": true, "mode": "gateway", "http_status": 200 }
+```
+
+Dispatch is **best-effort**: a failed trigger does not fail task creation, and the 30-minute automation still picks the task up. Keep `dispatch.json` and webhook tokens out of Git (`.gitignore` covers `dispatch.json`).
+
+See [docs/ACCIO_SETUP.md](docs/ACCIO_SETUP.md#low-latency-dispatch-optional) for a full walkthrough.
 
 ## Example workflow
 
@@ -262,6 +296,8 @@ accio-work-mcp-bridge list         List tasks (--status, --worker, --limit, --js
 accio-work-mcp-bridge show <task_id>  Show one task (--events, --json)
 accio-work-mcp-bridge doctor       Node/database/queue checks
 accio-work-mcp-bridge config       Print MCP config snippets
+accio-work-mcp-bridge dispatch     Trigger the configured Accio automation once
+accio-work-mcp-bridge dispatch-config  Print sanitized dispatcher config
 ```
 
 Environment:
@@ -273,6 +309,8 @@ Environment:
 | `ACCIO_BRIDGE_LOG` | unset | `debug` for stderr request logging. |
 | `ACCIO_BRIDGE_MAX_RESULT_BYTES` | `8388608` | Maximum result payload. |
 | `ACCIO_BRIDGE_ALLOW_SELF_REVIEW` | unset | `1` disables the independent-review guard (not recommended). |
+| `ACCIO_BRIDGE_DISPATCH_MODE` | `off` | `gateway` / `webhook` to wake an automation after submit. |
+| `ACCIO_BRIDGE_AUTOMATION_ID` | unset | Automation id for gateway dispatch. |
 
 ## Security
 
@@ -320,7 +358,8 @@ scripts/
   register-accio.mjs Local Accio gateway registration
   print-config.mjs  Absolute-path config generator
 test/
-  bridge.test.mjs   5 integration tests
+  bridge.test.mjs   5 queue integration tests
+  dispatch.test.mjs 6 dispatcher tests (mock Gateway/Webhook)
 docs/               Architecture, protocol, setup guides
 examples/           Config snippets and scheduled-task prompts
 ```

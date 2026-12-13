@@ -11,46 +11,14 @@
  *   node scripts/register-accio.mjs [--dry-run] [--remove] [--name NAME]
  */
 
-import fs from 'node:fs';
-import os from 'node:os';
-import path from 'node:path';
-
 import { buildConfig } from './print-config.mjs';
+import { basicAuthHeader, findAccioGateway } from '../src/accio-gateway.js';
 
 const args = process.argv.slice(2);
 const dryRun = args.includes('--dry-run');
 const remove = args.includes('--remove');
 const nameIndex = args.indexOf('--name');
 const serverName = nameIndex >= 0 ? args[nameIndex + 1] : 'accio-work-bridge';
-
-function findGatewayConfig() {
-  const accountsDir = path.join(os.homedir(), '.accio', 'accounts');
-  if (!fs.existsSync(accountsDir)) return null;
-
-  const candidates = [];
-  for (const account of fs.readdirSync(accountsDir)) {
-    const file = path.join(accountsDir, account, '.accio', 'runtime', 'gateway-cli.json');
-    if (!fs.existsSync(file)) continue;
-    try {
-      const data = JSON.parse(fs.readFileSync(file, 'utf8'));
-      if (data.url && data.password) candidates.push({ ...data, file });
-    } catch {
-      // Ignore malformed files.
-    }
-  }
-
-  candidates.sort((left, right) => {
-    const leftTime = Date.parse(left.createdAt ?? 0) || 0;
-    const rightTime = Date.parse(right.createdAt ?? 0) || 0;
-    return rightTime - leftTime;
-  });
-
-  return candidates[0] ?? null;
-}
-
-function basicAuth(username, password) {
-  return `Basic ${Buffer.from(`${username}:${password}`, 'utf8').toString('base64')}`;
-}
 
 async function request(url, options) {
   const controller = new AbortController();
@@ -71,7 +39,7 @@ async function request(url, options) {
 }
 
 async function main() {
-  const gateway = findGatewayConfig();
+  const gateway = findAccioGateway();
   if (!gateway) {
     console.error(
       'Could not find Accio gateway credentials at ~/.accio/accounts/*/.accio/runtime/gateway-cli.json.\n' +
@@ -83,7 +51,7 @@ async function main() {
   const baseUrl = (process.env.ACCIO_GATEWAY_URL ?? gateway.url).replace(/\/$/, '');
   const headers = {
     'content-type': 'application/json',
-    authorization: basicAuth(gateway.username ?? 'phoenix', gateway.password)
+    authorization: basicAuthHeader(gateway.username ?? 'phoenix', gateway.password)
   };
 
   const listed = await request(`${baseUrl}/mcp/custom/servers`, { headers });

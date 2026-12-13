@@ -1,0 +1,8 @@
+{
+  "mode": "gateway",
+  "automation_id": "cron-REPLACE_WITH_AUTOMATION_ID",
+  "gateway_url": "http://localhost:4097",
+  "gateway_username": "phoenix",
+  "gateway_password": "REPLACE_WITH_LOCAL_GATEWAY_PASSWORD",
+  "timeout_ms": 10000
+}

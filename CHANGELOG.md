@@ -5,6 +5,27 @@ All notable changes to this project are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.0] - 2026-12-13
+
+### Added
+
+- Optional low-latency dispatcher after `accio_submit_task`:
+  - `gateway` mode calls Accio's local `POST /automations/:id/run` using the
+    loopback Gateway credential, or explicit `ACCIO_GATEWAY_*` variables.
+  - `webhook` mode posts to an Accio automation webhook URL with optional headers/body.
+  - Dispatch is best-effort: a trigger failure never fails task creation, and the
+    30-minute automation remains the fallback.
+- `accio_submit_task` now returns a `dispatch` object with `attempted`, `ok`, `mode`,
+  HTTP status and error (when any).
+- CLI commands `dispatch` and `dispatch-config`.
+- Six dispatcher tests, including an MCP submit-to-trigger integration test.
+- `examples/dispatcher.env.example` and `examples/dispatch.json.example`.
+- Scheduled-task prompt files now contain only the execution body, preventing Accio from
+  interpreting a title/usage header as a request to create another automation.
+- Live validation with Accio 0.41.2 + 国际站生意助手: product `1602019715292`,
+  `productDescType=4`, premium optimization task `303316954`, draft became `productDescType=5`,
+  live page unchanged and unpublished; OpenCode independently approved the result.
+
 ## [1.0.1] - 2026-12-13
 
 ### Changed
@@ -43,5 +64,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Five integration tests, including two independent MCP client processes.
 - GitHub Actions test workflow for Node 22 and 24.
 
+[1.1.0]: https://github.com/Moonlit-Pages/accio-work-mcp-bridge/releases/tag/v1.1.0
 [1.0.1]: https://github.com/Moonlit-Pages/accio-work-mcp-bridge/releases/tag/v1.0.1
 [1.0.0]: https://github.com/Moonlit-Pages/accio-work-mcp-bridge/releases/tag/v1.0.0

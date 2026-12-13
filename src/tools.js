@@ -14,6 +14,7 @@ import {
   toIso
 } from './config.js';
 import { fail } from './errors.js';
+import { dispatchTask } from './dispatch.js';
 
 const MAX_RESULT_BYTES = (() => {
   const configured = Number(process.env.ACCIO_BRIDGE_MAX_RESULT_BYTES);
@@ -187,7 +188,7 @@ export function buildTools(store) {
       },
       required: ['title', 'instructions']
     },
-    handler(args) {
+    async handler(args) {
       const input = asArgs(args);
       const title = readString(input, 'title', { required: true, maxLength: 300 });
       const instructions = readString(input, 'instructions', { required: true });
@@ -217,12 +218,17 @@ export function buildTools(store) {
         actor
       });
 
+      const dispatch = created.created
+        ? await dispatchTask(created.task, { reason: 'task_submitted' })
+        : { attempted: false, ok: true, mode: 'skipped', reason: 'deduplicated' };
+
       return publicSummary({
         task_id: created.task.id,
         status: created.task.status,
         created: created.created,
         deduplicated: created.deduplicated,
         task: created.task,
+        dispatch,
         next:
           'The Accio Work worker will claim this task on its next scheduled run. Poll accio_get_status or accio_get_result.'
       });
