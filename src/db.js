@@ -1,8 +1,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { createHash } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 
 import {
+  DEFAULT_LEASE_SECONDS,
   MAX_LEASE_SECONDS,
   MIN_LEASE_SECONDS,
   STATUSES,
@@ -14,7 +16,7 @@ import {
 } from './config.js';
 import { BridgeError, fail, isSqliteBusy } from './errors.js';
 
-const SCHEMA_VERSION = 1;
+const SCHEMA_VERSION = 2;
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS tasks (
@@ -28,6 +30,7 @@ CREATE TABLE IF NOT EXISTS tasks (
   status              TEXT NOT NULL,
   claimed_by          TEXT,
   claim_token         TEXT,
+  cancelled_claim_token_hash TEXT,
   lease_expires_at    INTEGER,
   attempts            INTEGER NOT NULL DEFAULT 0,
   progress_percent    INTEGER,
@@ -38,6 +41,12 @@ CREATE TABLE IF NOT EXISTS tasks (
   error               TEXT,
   metadata            TEXT,
   idempotency_key     TEXT,
+  late_result_summary TEXT,
+  late_result         TEXT,
+  late_artifacts      TEXT,
+  late_submitted_at   INTEGER,
+  late_submitted_by   TEXT,
+  late_reason         TEXT,
   review_status       TEXT NOT NULL DEFAULT 'none',
   reviewer            TEXT,
   review_comment      TEXT,
@@ -87,6 +96,16 @@ function nullable(value) {
   return value === undefined ? null : value;
 }
 
+function claimTokenHash(token) {
+  if (!token) return null;
+  return createHash('sha256').update(String(token), 'utf8').digest('hex');
+}
+
+function claimTokenFingerprint(token) {
+  const hash = claimTokenHash(token);
+  return hash ? hash.slice(0, 16) : null;
+}
+
 function normalizeWorker(worker) {
   if (typeof worker !== 'string' || worker.trim() === '') {
     fail('INVALID_ARGUMENT', 'worker must be a non-empty string');
@@ -123,6 +142,17 @@ function publicTask(row, options = {}) {
     result_summary: row.result_summary ?? null,
     result: row.result ?? null,
     artifacts: parseJson(row.artifacts, []),
+    late_result:
+      row.late_submitted_at === null || row.late_submitted_at === undefined
+        ? null
+        : {
+            summary: row.late_result_summary ?? null,
+            result: row.late_result ?? null,
+            artifacts: parseJson(row.late_artifacts, []),
+            submitted_at: toIso(row.late_submitted_at),
+            submitted_by: row.late_submitted_by ?? null,
+            reason: row.late_reason ?? null
+          },
     error: row.error ?? null,
     metadata: parseJson(row.metadata, {}),
     review: {
@@ -162,6 +192,7 @@ function briefTask(row) {
     created_at: toIso(row.created_at),
     updated_at: toIso(row.updated_at),
     submitted_at: toIso(row.submitted_at),
+    late_result_at: toIso(row.late_submitted_at),
     finished_at: toIso(row.finished_at)
   };
 }
@@ -209,6 +240,28 @@ export class BridgeStore {
     const version = Number(this.db.prepare('PRAGMA user_version').get()?.user_version ?? 0);
     if (version === SCHEMA_VERSION) return;
     this.db.exec(SCHEMA);
+
+    // Version 2 adds late-result and cancelled-claim fields. CREATE TABLE IF NOT
+    // EXISTS does not add columns to an existing v1 database, so add each one
+    // explicitly and idempotently.
+    const columns = new Set(
+      this.db.prepare('PRAGMA table_info(tasks)').all().map((column) => column.name)
+    );
+    const additions = [
+      ['cancelled_claim_token_hash', 'TEXT'],
+      ['late_result_summary', 'TEXT'],
+      ['late_result', 'TEXT'],
+      ['late_artifacts', 'TEXT'],
+      ['late_submitted_at', 'INTEGER'],
+      ['late_submitted_by', 'TEXT'],
+      ['late_reason', 'TEXT']
+    ];
+    for (const [name, type] of additions) {
+      if (!columns.has(name)) {
+        this.db.exec(`ALTER TABLE tasks ADD COLUMN ${name} ${type};`);
+      }
+    }
+
     this.db.exec(`PRAGMA user_version = ${SCHEMA_VERSION};`);
   }
 
@@ -374,6 +427,24 @@ export class BridgeStore {
     return this.transaction(() => {
       const reclaimed = this.reclaimExpired(now);
 
+      const active = this.db
+        .prepare(
+          `SELECT id, status, lease_expires_at FROM tasks
+           WHERE claimed_by = ? AND status IN ('claimed', 'running')
+             AND (? IS NULL OR id <> ?)
+           ORDER BY updated_at DESC
+           LIMIT 1`
+        )
+        .get(worker, input.task_id ?? null, input.task_id ?? null);
+      if (active) {
+        fail('WORKER_BUSY', `Worker '${worker}' already has active task '${active.id}'`, {
+          task_id: active.id,
+          status: active.status,
+          lease_expires_at: toIso(active.lease_expires_at),
+          hint: 'Finish the active task (or report an error) before claiming another one.'
+        });
+      }
+
       let row = null;
       if (input.task_id) {
         row = this.getRaw(input.task_id);
@@ -423,7 +494,8 @@ export class BridgeStore {
 
       this.appendEvent(row.id, 'claimed', worker, `Claimed by ${worker}`, {
         lease_seconds: leaseSeconds,
-        attempt: Number(row.attempts) + 1
+        attempt: Number(row.attempts) + 1,
+        claim_token_fingerprint: claimTokenFingerprint(token)
       });
 
       const taskRow = this.getRaw(row.id);
@@ -447,7 +519,13 @@ export class BridgeStore {
     if (!row.claim_token) {
       fail('TASK_NOT_ACTIVE', `Task '${row.id}' is not active (status=${row.status})`, {
         task_id: row.id,
-        status: row.status
+        status: row.status,
+        ...(row.status === 'cancelled' || row.status === 'failed'
+          ? {
+              hint:
+                'Use accio_submit_late_result to record business evidence without reopening the task.'
+            }
+          : {})
       });
     }
     if (row.claim_token !== claimToken) {
@@ -469,7 +547,7 @@ export class BridgeStore {
     const now = nowMs();
     const leaseSeconds = Math.min(
       MAX_LEASE_SECONDS,
-      Math.max(MIN_LEASE_SECONDS, Math.trunc(input.lease_seconds ?? 900))
+      Math.max(MIN_LEASE_SECONDS, Math.trunc(input.lease_seconds ?? DEFAULT_LEASE_SECONDS))
     );
 
     return this.transaction(() => {
@@ -497,6 +575,7 @@ export class BridgeStore {
 
       this.appendEvent(row.id, 'progress', row.claimed_by, input.message ?? 'Progress reported', {
         percent,
+        lease_seconds: leaseSeconds,
         lease_expires_at: toIso(leaseExpiresAt)
       });
 
@@ -504,6 +583,7 @@ export class BridgeStore {
         task_id: row.id,
         status: 'running',
         percent,
+        lease_seconds: leaseSeconds,
         lease_expires_at: toIso(leaseExpiresAt)
       };
     });
@@ -609,21 +689,156 @@ export class BridgeStore {
         return { task: publicTask(row), changed: false, status: row.status };
       }
 
+      const leaseExpiresAt =
+        row.lease_expires_at === null || row.lease_expires_at === undefined
+          ? null
+          : Number(row.lease_expires_at);
+      const leaseRemainingSeconds =
+        leaseExpiresAt === null ? null : Math.max(0, Math.round((leaseExpiresAt - now) / 1000));
+      const leaseValid = leaseExpiresAt !== null && leaseExpiresAt > now;
+      const force = Boolean(input.force);
+
+      if ((row.status === 'claimed' || row.status === 'running') && leaseValid && !force) {
+        fail(
+          'WORKER_STILL_ACTIVE',
+          `Task '${row.id}' is still leased by '${row.claimed_by ?? 'unknown'}'`,
+          {
+            task_id: row.id,
+            status: row.status,
+            claimed_by: row.claimed_by ?? null,
+            lease_expires_at: toIso(row.lease_expires_at),
+            lease_remaining_seconds: leaseRemainingSeconds,
+            last_progress_at: toIso(row.updated_at),
+            attempts: Number(row.attempts),
+            hint:
+              'Wait for the lease to expire, or retry with force=true after confirming the worker is gone.'
+          }
+        );
+      }
+
+      const tokenHash = claimTokenHash(row.claim_token);
       this.db
         .prepare(
           `UPDATE tasks
-           SET status = 'cancelled', claim_token = NULL, lease_expires_at = NULL,
+           SET status = 'cancelled',
+               cancelled_claim_token_hash = COALESCE(?, cancelled_claim_token_hash),
+               claim_token = NULL, lease_expires_at = NULL,
                finished_at = ?, updated_at = ?, error = COALESCE(?, error)
            WHERE id = ?`
         )
-        .run(now, now, nullable(input.reason), row.id);
+        .run(tokenHash, now, now, nullable(input.reason), row.id);
 
       this.appendEvent(row.id, 'cancelled', input.actor ?? 'orchestrator', input.reason ?? 'Cancelled', {
         previous_status: row.status,
-        previous_worker: row.claimed_by ?? null
+        previous_worker: row.claimed_by ?? null,
+        previous_attempts: Number(row.attempts),
+        lease_expires_at: toIso(row.lease_expires_at),
+        lease_remaining_seconds: leaseRemainingSeconds,
+        lease_expired: leaseExpiresAt !== null && leaseExpiresAt <= now,
+        last_progress_at: toIso(row.updated_at),
+        claim_token_fingerprint: claimTokenFingerprint(row.claim_token),
+        forced: force
       });
 
-      return { task: publicTask(this.getRaw(row.id)), changed: true, status: 'cancelled' };
+      return {
+        task: publicTask(this.getRaw(row.id)),
+        changed: true,
+        status: 'cancelled',
+        forced: force
+      };
+    });
+  }
+
+  submitLateResult(input) {
+    const now = nowMs();
+
+    return this.transaction(() => {
+      const row = this.getRaw(input.task_id);
+      if (!row) fail('TASK_NOT_FOUND', `Task '${input.task_id}' does not exist`);
+
+      if (row.status !== 'cancelled' && row.status !== 'failed') {
+        fail(
+          'LATE_RESULT_NOT_ALLOWED',
+          `Late results are only accepted for cancelled or failed tasks (status=${row.status})`,
+          { task_id: row.id, status: row.status }
+        );
+      }
+
+      const summary = input.summary;
+      const result = input.result ?? summary;
+      const artifacts = input.artifacts ?? [];
+
+      if (row.late_submitted_at !== null && row.late_submitted_at !== undefined) {
+        const same =
+          row.late_result_summary === summary &&
+          (row.late_result ?? '') === result &&
+          JSON.stringify(parseJson(row.late_artifacts, [])) === JSON.stringify(artifacts);
+        if (same) {
+          return { task: publicTask(row), late: true, idempotent: true };
+        }
+        fail(
+          'LATE_RESULT_ALREADY_RECORDED',
+          `A late result is already recorded for '${row.id}'`,
+          {
+            task_id: row.id,
+            submitted_at: toIso(row.late_submitted_at),
+            submitted_by: row.late_submitted_by ?? null,
+            hint:
+              'Create a follow-up task or an explicit reconciliation record instead of overwriting the late result.'
+          }
+        );
+      }
+
+      let submittedBy = input.actor ? String(input.actor).trim() : null;
+      let tokenAuthenticated = false;
+      if (input.claim_token) {
+        const hash = claimTokenHash(input.claim_token);
+        if (!row.cancelled_claim_token_hash || hash !== row.cancelled_claim_token_hash) {
+          fail('INVALID_CLAIM_TOKEN', 'claim_token does not match the cancelled claim', {
+            task_id: row.id,
+            status: row.status,
+            late: true
+          });
+        }
+        tokenAuthenticated = true;
+        submittedBy = submittedBy || row.claimed_by || 'worker';
+      } else {
+        if (!submittedBy || !input.reason || String(input.reason).trim() === '') {
+          fail(
+            'LATE_RESULT_AUTH_REQUIRED',
+            'Provide the original claim_token, or actor + reason for manual reconciliation',
+            { task_id: row.id }
+          );
+        }
+      }
+
+      this.db
+        .prepare(
+          `UPDATE tasks
+           SET late_result_summary = ?, late_result = ?, late_artifacts = ?,
+               late_submitted_at = ?, late_submitted_by = ?, late_reason = ?, updated_at = ?
+           WHERE id = ?`
+        )
+        .run(
+          summary,
+          result,
+          JSON.stringify(artifacts),
+          now,
+          submittedBy,
+          input.reason ?? null,
+          now,
+          row.id
+        );
+
+      this.appendEvent(row.id, 'late_result', submittedBy, summary, {
+        status: row.status,
+        late: true,
+        artifacts: artifacts.length,
+        token_authenticated: tokenAuthenticated,
+        reason: input.reason ?? null
+      });
+
+      return { task: publicTask(this.getRaw(row.id)), late: true, idempotent: false };
     });
   }
 
@@ -770,11 +985,17 @@ export class BridgeStore {
     const oldest = this.db
       .prepare(`SELECT MIN(created_at) AS oldest FROM tasks WHERE status = 'pending'`)
       .get()?.oldest;
+    const lateResults = Number(
+      this.db
+        .prepare('SELECT COUNT(*) AS c FROM tasks WHERE late_submitted_at IS NOT NULL')
+        .get()?.c ?? 0
+    );
 
     return {
       db_path: this.dbPath,
       counts,
       total_tasks: Object.values(counts).reduce((sum, value) => sum + value, 0),
+      late_results: lateResults,
       active_workers: workers,
       pending_preview: pendingPreview,
       awaiting_review: awaitingReview,

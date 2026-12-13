@@ -32,7 +32,7 @@ Menu labels vary slightly between Accio versions; look for **MCP**, **Connectors
      ACCIO_BRIDGE_HOME=C:\Users\you\.accio-work-bridge
      ```
 4. Save and run **Test connection**.
-5. Expect **13 tools** and a connected status.
+5. Expect **14 tools** and a connected status.
 
 If your Accio version has only a single “command” field, enter:
 
@@ -55,7 +55,7 @@ Expected output ends with:
 ```json
 {
   "connected": true,
-  "toolCount": 13
+  "toolCount": 14
 }
 ```
 
@@ -272,7 +272,7 @@ If Accio crashes, the lease expires and the task returns to `pending`. The next 
 
 ### Cancellation
 
-If OpenCode cancels a task while Accio is working, the worker discovers it on its next `accio_report_progress` or `accio_submit_result` call: the call fails with `TASK_NOT_ACTIVE`. The prompt instructs the worker to stop immediately in that case.
+If OpenCode cancels a task while Accio is working, the worker discovers it on its next `accio_report_progress` or `accio_submit_result` call: the call fails with `TASK_NOT_ACTIVE`. If the business action already completed, the worker should record the evidence with `accio_submit_late_result` using its original `claim_token`; otherwise it stops. OpenCode can also record late evidence with `actor` + `reason` for manual reconciliation.
 
 ## Troubleshooting
 

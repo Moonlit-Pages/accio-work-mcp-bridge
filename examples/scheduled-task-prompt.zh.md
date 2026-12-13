@@ -19,7 +19,7 @@
 
    如果当前工具列表没有 `mcp_call`，改用 `bash` 执行 `accio-mcp-cli call --server accio-work-bridge <tool> --json '<arguments>'`，参数与上面 `arguments` 相同。
 
-2. `mcp_call` 的返回值是文本，解析其中的 JSON。如果 `task` 为 `null`：只回复 `NO_TASK`，立即结束本轮。不要创建任务，不要猜测用户想做什么。
+2. `mcp_call` 的返回值是文本，解析其中的 JSON。如果 `task` 为 `null`：只回复 `NO_TASK`，立即结束本轮。如果错误码是 `WORKER_BUSY`，说明你已有活动任务：结束本轮，不要领取第二个任务。不要创建任务，不要猜测用户想做什么。
 
 3. 如果领到任务：
    - 读取 `task.instructions`、`task.acceptance_criteria`、`task.workspace`。
@@ -76,7 +76,7 @@
 
 7. 不要调用 `accio_review_task`、`accio_submit_task` 或 `accio_cancel_task`。审核和下发属于 OpenCode；你只负责执行。
 
-8. 如果任何调用返回 `TASK_NOT_ACTIVE` 或 `INVALID_CLAIM_TOKEN`，说明任务已被取消或被其他执行者接管：立即停止，不要再修改文件，也不要重新领取同一个任务。
+8. 如果任何调用返回 `TASK_NOT_ACTIVE` 或 `INVALID_CLAIM_TOKEN`，说明任务已被取消或被其他执行者接管：停止修改文件，不要重新领取同一个任务。如果业务动作已经完成，用原 `claim_token` 调用 `accio_submit_late_result` 补录摘要和证据；不要重复执行该业务动作。
 
 9. 每轮最多处理一个任务。完成后用一两句话向用户汇报任务 ID 和最终状态，然后结束。
 

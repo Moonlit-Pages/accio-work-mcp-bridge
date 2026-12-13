@@ -684,12 +684,12 @@ export function buildTools(store) {
       if (!task) fail('TASK_NOT_FOUND', `Task '${taskId}' does not exist`);
 
       const deadline = Date.now() + waitSeconds * 1000;
-      while (!READY_STATUSES.has(task.status) && Date.now() < deadline) {
+      while (!READY_STATUSES.has(task.status) && !task.late_result && Date.now() < deadline) {
         await sleep(750);
         task = store.getTask(taskId);
       }
 
-      const ready = READY_STATUSES.has(task.status);
+      const ready = READY_STATUSES.has(task.status) || Boolean(task.late_result);
       return publicSummary({
         task_id: task.id,
         status: task.status,
@@ -697,6 +697,8 @@ export function buildTools(store) {
         result_summary: task.result_summary,
         result: task.result,
         artifacts: task.artifacts,
+        late_result: task.late_result,
+        late: Boolean(task.late_result),
         error: task.error,
         review: task.review,
         timestamps: task.timestamps,
@@ -716,7 +718,7 @@ export function buildTools(store) {
     name: 'accio_cancel_task',
     title: 'Cancel task',
     description:
-      'Request cancellation of a pending, claimed, running or submitted task. The worker sees the cancellation on its next status check. Approved, rejected, failed and already-cancelled tasks are left unchanged.',
+      'Request cancellation of a pending, claimed, running or submitted task. A claimed/running task with an unexpired lease is protected: the call returns WORKER_STILL_ACTIVE unless force=true. The worker sees the cancellation on its next status check. Approved, rejected, failed and already-cancelled tasks are left unchanged.',
     annotations: {
       title: 'Cancel task',
       readOnlyHint: false,
@@ -730,7 +732,13 @@ export function buildTools(store) {
       properties: {
         task_id: { type: 'string' },
         reason: { type: 'string', description: 'Why the task is no longer needed.' },
-        actor: { type: 'string', default: 'opencode' }
+        actor: { type: 'string', default: 'opencode' },
+        force: {
+          type: 'boolean',
+          default: false,
+          description:
+            'Cancel even when a claimed/running worker still holds an unexpired lease. Use only after confirming the worker is gone or the user explicitly cancels.'
+        }
       },
       required: ['task_id']
     },
@@ -739,7 +747,8 @@ export function buildTools(store) {
       const result = store.cancelTask({
         task_id: readString(input, 'task_id', { required: true }),
         reason: readOptionalString(input, 'reason'),
-        actor: readOptionalString(input, 'actor') ?? 'opencode'
+        actor: readOptionalString(input, 'actor') ?? 'opencode',
+        force: readBoolean(input, 'force')
       });
       return publicSummary({ ...result, changed: result.changed });
     }
@@ -923,8 +932,8 @@ export function buildTools(store) {
           type: 'integer',
           minimum: MIN_LEASE_SECONDS,
           maximum: MAX_LEASE_SECONDS,
-          default: 900,
-          description: 'Renew the lease by this many seconds.'
+          default: DEFAULT_LEASE_SECONDS,
+          description: 'Renew the lease by this many seconds. Defaults to the same 30-minute claim lease.'
         }
       },
       required: ['task_id', 'claim_token', 'message']
@@ -939,7 +948,7 @@ export function buildTools(store) {
         lease_seconds: readInteger(input, 'lease_seconds', {
           min: MIN_LEASE_SECONDS,
           max: MAX_LEASE_SECONDS,
-          default: 900
+          default: DEFAULT_LEASE_SECONDS
         })
       });
       return publicSummary(result);
@@ -1021,6 +1030,100 @@ export function buildTools(store) {
         task_id: taskId,
         status: submitted.task.status,
         review_status: submitted.task.review.status
+      });
+    }
+  });
+
+  tools.push({
+    name: 'accio_submit_late_result',
+    title: 'Record a late result',
+    description:
+      'Record business evidence after a task was cancelled or failed, without reopening it. Use the original claim_token for worker-authenticated late submission, or actor + reason for manual reconciliation. The task status is unchanged; the same payload is idempotent.',
+    annotations: {
+      title: 'Record a late result',
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false
+    },
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        task_id: { type: 'string' },
+        summary: {
+          type: 'string',
+          description: 'One-paragraph business outcome with what changed and where the evidence is.'
+        },
+        result: {
+          type: 'string',
+          description: 'Full evidence as markdown: business result, verification, external state.'
+        },
+        artifacts: {
+          type: 'array',
+          description:
+            'Files, URLs or structured outputs. Strings are treated as paths. Objects may contain name, path, url, description, bytes.',
+          items: {
+            anyOf: [
+              { type: 'string' },
+              {
+                type: 'object',
+                properties: {
+                  name: { type: 'string' },
+                  path: { type: 'string' },
+                  url: { type: 'string' },
+                  description: { type: 'string' },
+                  mime_type: { type: 'string' },
+                  bytes: { type: 'integer' }
+                }
+              }
+            ]
+          }
+        },
+        claim_token: {
+          type: 'string',
+          description:
+            'Original claim_token, for worker-authenticated late submission after cancellation.'
+        },
+        actor: {
+          type: 'string',
+          description:
+            'Manual reconciliation identity. Required when claim_token is omitted.'
+        },
+        reason: {
+          type: 'string',
+          description:
+            'Why the late result is being recorded. Required for manual reconciliation.'
+        }
+      },
+      required: ['task_id', 'summary']
+    },
+    handler(args) {
+      const input = asArgs(args);
+      const taskId = readString(input, 'task_id', { required: true });
+      const summary = readString(input, 'summary', { required: true, maxLength: 8000 });
+      const result = readOptionalString(input, 'result', MAX_RESULT_BYTES);
+      const artifacts = readArtifacts(input);
+
+      if (resultSize(result, summary, artifacts) > MAX_RESULT_BYTES) {
+        fail('PAYLOAD_TOO_LARGE', `Result exceeds ${MAX_RESULT_BYTES} bytes`);
+      }
+
+      const late = store.submitLateResult({
+        task_id: taskId,
+        summary,
+        result,
+        artifacts,
+        claim_token: readOptionalString(input, 'claim_token'),
+        actor: readOptionalString(input, 'actor'),
+        reason: readOptionalString(input, 'reason')
+      });
+
+      return publicSummary({
+        ...late,
+        task_id: taskId,
+        status: late.task.status,
+        late_result: late.task.late_result
       });
     }
   });

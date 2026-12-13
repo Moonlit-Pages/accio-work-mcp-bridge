@@ -30,6 +30,21 @@ Procedure:
 Never approve without verification. Never put credentials in a task brief.
 Never review a task claimed by the same identity.
 
+## Cancellation and late results
+
+- A foreground shell timeout is not proof that the worker is dead. Check
+  `accio_get_status` for the lease, last progress and `claimed_by` before cancelling.
+- Do not cancel a `claimed`/`running` task while its lease is valid. The bridge returns
+  `WORKER_STILL_ACTIVE`; wait for the lease to expire, for worker progress, or for a worker
+  error. Use `force: true` only after the user explicitly cancels or you have confirmed the
+  worker process is gone.
+- If the business action already completed but the task was cancelled or failed, do **not**
+  re-run the action. Record the evidence with `accio_submit_late_result` (original
+  `claim_token`, or audited `actor` + `reason` for manual reconciliation). The task stays
+  `cancelled`/`failed`; the late result is an addendum, not a status change.
+- If `accio_claim_task` returns `WORKER_BUSY`, finish or report the active task first. Do
+  not run two tasks concurrently under the same worker identity.
+
 ## Session isolation for Accio Work
 
 Before dispatching, classify the request:

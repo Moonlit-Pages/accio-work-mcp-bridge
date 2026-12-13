@@ -70,7 +70,13 @@ stateDiagram-v2
   rejected --> [*]
   failed --> [*]
   cancelled --> [*]
+
+  cancelled --> late_result: accio_submit_late_result（状态不变）
+  failed --> late_result: accio_submit_late_result（状态不变）
 ```
+
+取消已领取/执行中且租约未过期的任务需要 `force=true`，否则返回
+`WORKER_STILL_ACTIVE`。迟到结果只补录业务证据，不重开任务。
 
 被驳回是正常结果。编排方应使用 `parent_id` 创建返工任务，并把审核发现写进任务书。
 
@@ -83,7 +89,7 @@ stateDiagram-v2
 | `accio_submit_task` | OpenCode / Codex | 创建任务，写入指令、验收标准、工作目录、优先级。 |
 | `accio_get_status` | OpenCode / Codex | 查询单个任务或队列概览；支持 `wait_seconds` 长轮询。 |
 | `accio_get_result` | OpenCode / Codex | 获取结果、产物、错误和审核状态。 |
-| `accio_cancel_task` | OpenCode / Codex | 取消待执行、已领取、执行中或待审核任务。 |
+| `accio_cancel_task` | OpenCode / Codex | 取消任务；已领取/执行中且租约未过期时返回 `WORKER_STILL_ACTIVE`，需 `force=true`。 |
 | `accio_claim_task` | Accio Work | 原子领取下一个任务，返回 `claim_token` 和租约。 |
 | `accio_report_progress` | Accio Work | 汇报进度、续租，证明任务仍在执行。 |
 | `accio_submit_result` | Accio Work | 提交摘要、Markdown 结果和产物路径/URL。 |
@@ -94,6 +100,7 @@ stateDiagram-v2
 | 工具 | 调用方 | 作用 |
 | --- | --- | --- |
 | `accio_review_task` | OpenCode / Codex | 记录独立审核结论、检查清单和意见。 |
+| `accio_submit_late_result` | Accio Work / OpenCode | 在已取消/失败任务上补录业务结果，不重开任务；支持原 token 或带审计的手工对账。 |
 | `accio_resolve_expert` | OpenCode / Codex | 对已安装专家排名，返回精确 `expert_id`；歧义时必须由用户选择。 |
 | `accio_route_task` | OpenCode / Codex | 判断单专家 / 现有专家团 / 新建专家团，返回明确 ID 和理由。 |
 | `accio_list_tasks` | 任意 | 按状态、Worker、父任务过滤任务列表。 |
@@ -116,7 +123,7 @@ git clone https://github.com/Moonlit-Pages/accio-work-mcp-bridge.git
 cd accio-work-mcp-bridge
 
 node src/cli.js doctor      # 检查 Node 版本、数据库完整性和队列状态
-npm test                    # 20 个测试：队列 + 触发器 + 专家 + 专家团
+npm test                    # 26 个测试：队列 + 触发器 + 专家 + 专家团 + 恢复
 npm run demo                # 完整演示：下发 -> 领取 -> 进度 -> 结果 -> 审核
 node src/cli.js config      # 输出本机绝对路径的 MCP 配置片段
 node src/cli.js experts sync # 同步当前 Accio 空间已安装专家
@@ -177,7 +184,7 @@ node src/cli.js experts sync # 同步当前 Accio 空间已安装专家
    ACCIO_BRIDGE_HOME=C:\Users\you\.accio-work-bridge
    ```
 
-6. 保存并执行连接测试，应显示 **13 个工具**。
+6. 保存并执行连接测试，应显示 **14 个工具**。
 
 **方式 B：本地 Gateway 脚本（尽力而为）**
 

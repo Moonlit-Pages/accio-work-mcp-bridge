@@ -16,7 +16,7 @@ The server implements MCP over stdio using newline-delimited JSON-RPC 2.0. It is
 | `initialize` | Returns protocol version, capabilities, server info and usage instructions. |
 | `notifications/initialized` | No response. |
 | `ping` | Returns `{}`. |
-| `tools/list` | Returns all 13 tools with JSON Schemas. |
+| `tools/list` | Returns all 14 tools with JSON Schemas. |
 | `tools/call` | Executes a tool. Business failures are returned as `isError: true` with a JSON text payload. |
 | `resources/list` | Empty list. |
 | `resources/templates/list` | Empty list. |
@@ -47,9 +47,14 @@ Business errors are normal MCP tool results:
 | `INVALID_ARGUMENT` | Missing or malformed parameter. |
 | `TASK_NOT_FOUND` | Unknown task id. |
 | `TASK_NOT_AVAILABLE` | Task is not `pending` or was claimed concurrently. |
-| `TASK_NOT_ACTIVE` | Worker operation on a non-active task. |
+| `TASK_NOT_ACTIVE` | Worker operation on a non-active task. Cancelled/failed tasks point to `accio_submit_late_result`. |
 | `CLAIM_TOKEN_REQUIRED` | Worker call without a token. |
-| `INVALID_CLAIM_TOKEN` | Token does not match the current claim. |
+| `INVALID_CLAIM_TOKEN` | Token does not match the current claim (or the cancelled claim for a late result). |
+| `WORKER_BUSY` | The worker already has a `claimed`/`running` task. |
+| `WORKER_STILL_ACTIVE` | Refusing to cancel a claimed/running task whose lease is still valid; retry with `force: true`. |
+| `LATE_RESULT_NOT_ALLOWED` | Late result on a task that is not `cancelled` or `failed`. |
+| `LATE_RESULT_AUTH_REQUIRED` | Late result without a token or manual `actor` + `reason`. |
+| `LATE_RESULT_ALREADY_RECORDED` | A different late result already exists. |
 | `REVIEW_NOT_ALLOWED` | Review on a task that is not `submitted`. |
 | `SELF_REVIEW_FORBIDDEN` | Reviewer equals the claiming worker. |
 | `BRIDGE_BUSY` | SQLite still busy after the timeout; retry. |
@@ -102,7 +107,7 @@ require session dispatch; gateway mode rejects them.
 
 With `task_id`: returns the task, lease countdown, progress, review state and optionally the last 50 events.
 
-Without `task_id`: returns queue counts, active workers, up to 10 pending tasks, up to 10 tasks awaiting review and the age of the oldest pending task.
+Without `task_id`: returns queue counts, `late_results` count, active workers, up to 10 pending tasks, up to 10 tasks awaiting review and the age of the oldest pending task.
 
 `wait_seconds` (0–110) long-polls until `updated_at` changes. Use it instead of a busy loop.
 
@@ -110,11 +115,13 @@ Without `task_id`: returns queue counts, active workers, up to 10 pending tasks,
 
 Required: `task_id`. Optional: `wait_seconds` (0–110), `include_events`.
 
-`ready` is true when status is one of `submitted`, `approved`, `rejected`, `failed`, `cancelled`. The full task is included so callers can inspect artifacts, error and review metadata.
+`ready` is true when status is one of `submitted`, `approved`, `rejected`, `failed`, `cancelled`, or when a late result has been recorded. The response includes `late_result` and `late: true` for a cancelled/failed task with business evidence. The full task is included so callers can inspect artifacts, error and review metadata.
 
 ### `accio_cancel_task`
 
-Required: `task_id`. Optional: `reason`, `actor`.
+Required: `task_id`. Optional: `reason`, `actor`, `force` (default false).
+
+A `claimed`/`running` task with an unexpired lease returns `WORKER_STILL_ACTIVE` with `lease_remaining_seconds`, `last_progress_at` and `claimed_by`; retry with `force: true` only after confirming the worker is gone or the user explicitly cancels. The `cancelled` event records the previous status, worker, attempt, lease expiry, last progress time, a claim-token fingerprint and `forced`.
 
 Idempotent. Terminal tasks are returned unchanged with `changed: false`.
 
@@ -143,11 +150,13 @@ When the queue is empty:
 
 `reclaimed` is the number of expired leases returned to the queue during this call.
 
+A worker may hold only one `claimed`/`running` task. A second claim returns `WORKER_BUSY` with the active task id; finish or report that task first.
+
 ### `accio_report_progress`
 
-Required: `task_id`, `claim_token`, `message`. Optional: `percent` (0–100), `lease_seconds` (default 900).
+Required: `task_id`, `claim_token`, `message`. Optional: `percent` (0–100), `lease_seconds` (default 1800).
 
-Moves `claimed` to `running`, stores the latest progress, renews the lease and appends a `progress` event.
+Moves `claimed` to `running`, stores the latest progress, renews the lease and appends a `progress` event. The response includes the new `lease_seconds` and `lease_expires_at`; the claim token is **not** rotated.
 
 ### `accio_submit_result`
 
@@ -156,6 +165,14 @@ Required: `task_id`, `claim_token`, `summary`. Optional: `result` (markdown), `a
 Artifact objects may contain `name`, `path`, `url`, `description`, `mime_type`, `bytes`.
 
 Sets status `submitted`, `review_status` `pending`, progress 100, clears the claim token and lease, and appends a `submitted` event. If the lease had already expired but the token still matched, the response includes `lease_expired: true`.
+
+### `accio_submit_late_result`
+
+Required: `task_id`, `summary`. Optional: `result` (markdown), `artifacts`, `claim_token`, `actor`, `reason`.
+
+Records business evidence after a task reached `cancelled` or `failed`, **without changing the task status**. Use the original `claim_token` for worker-authenticated submission; the bridge stores only a SHA-256 hash of the cancelled claim. Alternatively, provide `actor` + `reason` for audited manual reconciliation. The same payload is idempotent; a different payload returns `LATE_RESULT_ALREADY_RECORDED`.
+
+The task gains `late_result.summary`, `late_result.result`, `late_result.artifacts`, `late_result.submitted_at`, `late_result.submitted_by` and `late_result.reason`, and a `late_result` event records whether the token was authenticated.
 
 ### `accio_report_error`
 
@@ -181,7 +198,7 @@ Returns version, absolute database path, file size, counts, process id, Node ver
 
 ## Event types
 
-`created`, `claimed`, `progress`, `submitted`, `approved`, `rejected`, `failed`, `retry_scheduled`, `cancelled`, `lease_expired`.
+`created`, `claimed`, `progress`, `submitted`, `approved`, `rejected`, `failed`, `retry_scheduled`, `cancelled`, `lease_expired`, `late_result`.
 
 Events are returned oldest first and include `id`, `task_id`, `type`, `actor`, `message`, `data` and `at`.
 
@@ -199,6 +216,7 @@ CREATE TABLE tasks (
   status              TEXT NOT NULL,
   claimed_by          TEXT,
   claim_token         TEXT,
+  cancelled_claim_token_hash TEXT,
   lease_expires_at    INTEGER,
   attempts            INTEGER NOT NULL DEFAULT 0,
   progress_percent    INTEGER,
@@ -209,6 +227,12 @@ CREATE TABLE tasks (
   error               TEXT,
   metadata            TEXT,
   idempotency_key     TEXT,
+  late_result_summary TEXT,
+  late_result         TEXT,
+  late_artifacts      TEXT,
+  late_submitted_at   INTEGER,
+  late_submitted_by   TEXT,
+  late_reason         TEXT,
   review_status       TEXT NOT NULL DEFAULT 'none',
   reviewer            TEXT,
   review_comment      TEXT,

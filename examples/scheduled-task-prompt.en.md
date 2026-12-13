@@ -19,7 +19,7 @@ In this run, do exactly one thing: claim one task and complete it.
 
    If `mcp_call` is not in your tool list, use `bash` with `accio-mcp-cli call --server accio-work-bridge <tool> --json '<arguments>'`; the arguments are the same as above.
 
-2. `mcp_call` returns text. Parse the JSON inside it. If `task` is `null`: reply only `NO_TASK` and end the run immediately. Do not create your own task and do not guess what the user wants.
+2. `mcp_call` returns text. Parse the JSON inside it. If `task` is `null`: reply only `NO_TASK` and end the run immediately. If the error code is `WORKER_BUSY`, you already have an active task: end this run and do not claim another task. Do not create your own task and do not guess what the user wants.
 
 3. If you received a task:
    - Read `task.instructions`, `task.acceptance_criteria` and `task.workspace`.
@@ -76,7 +76,7 @@ In this run, do exactly one thing: claim one task and complete it.
 
 7. Do not call `accio_review_task`, `accio_submit_task` or `accio_cancel_task`. Submission and review belong to OpenCode; you only execute.
 
-8. If any call returns `TASK_NOT_ACTIVE` or `INVALID_CLAIM_TOKEN`, the task was cancelled or taken over by another worker. Stop immediately: do not keep editing files and do not re-claim the same task.
+8. If any call returns `TASK_NOT_ACTIVE` or `INVALID_CLAIM_TOKEN`, the task was cancelled or taken over by another worker. Stop editing files and do not re-claim the same task. If the business action already completed, call `accio_submit_late_result` with the original `claim_token`, a summary and the evidence; do not repeat the business action.
 
 9. Process at most one task per run. When done, report the task id and final status in one or two sentences, then stop.
 

@@ -5,7 +5,7 @@ All notable changes to this project are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [1.2.1] - 2026-12-13
 
 ### Added
 
@@ -14,6 +14,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   continuations reuse a conversation, and uncertain requests require user confirmation.
 - Documented that fixed-conversation dispatcher automations are wake-up mechanisms, not
   session factories, and must not claim unrelated new tasks.
+- `accio_submit_late_result`: record business evidence on a `cancelled`/`failed` task
+  without reopening it. Supports the original claim token or audited manual reconciliation
+  (`actor` + `reason`), and is idempotent for the same payload.
+- `accio_cancel_task` protects a live claim: a `claimed`/`running` task with an unexpired
+  lease returns `WORKER_STILL_ACTIVE` unless `force=true`.
+- `accio_claim_task` enforces one active task per worker and returns `WORKER_BUSY` instead
+  of allowing a duplicate automation run to claim a second task.
+- Cancellation audit data now includes previous status/worker/attempt, lease expiry,
+  remaining lease, last progress time, a claim-token fingerprint and whether the cancel was
+  forced.
+- Incident report: `docs/INCIDENT_2026-12-13_CLAIM_TOKEN.md`.
 
 ### Fixed
 
@@ -22,6 +33,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Team session dispatch now sends `mode: "legacy"` in the `team_new` target. Accio's
   gateway target normalizer requires an explicit team mode and otherwise rejects the
   whole automation with `target is required`.
+- `accio_report_progress` now renews the lease to the same 30-minute default as
+  `accio_claim_task` (previously 15 minutes), and returns the new `lease_seconds` and
+  `lease_expires_at`. Progress does not rotate the claim token.
 
 ## [1.2.0] - 2026-12-13
 

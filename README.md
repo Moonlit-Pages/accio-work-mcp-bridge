@@ -70,7 +70,14 @@ stateDiagram-v2
   rejected --> [*]
   failed --> [*]
   cancelled --> [*]
+
+  cancelled --> late_result: accio_submit_late_result (status unchanged)
+  failed --> late_result: accio_submit_late_result (status unchanged)
 ```
+
+Cancelling a `claimed`/`running` task whose lease is still valid requires `force=true`;
+otherwise the bridge returns `WORKER_STILL_ACTIVE`. A late result records business evidence
+without reopening the task.
 
 A rejected result is a normal outcome. Submit a follow-up task with `parent_id` set and the review findings in the brief.
 
@@ -83,7 +90,7 @@ Core 8 tools from the original design:
 | `accio_submit_task` | OpenCode / Codex | Create a task with instructions, acceptance criteria, workspace and priority. |
 | `accio_get_status` | OpenCode / Codex | Read one task, or the queue summary. Long-poll with `wait_seconds`. |
 | `accio_get_result` | OpenCode / Codex | Fetch the result, artifacts, error and review state. |
-| `accio_cancel_task` | OpenCode / Codex | Cancel a pending, claimed, running or submitted task. |
+| `accio_cancel_task` | OpenCode / Codex | Cancel a task. A live claimed/running lease returns `WORKER_STILL_ACTIVE` unless `force=true`. |
 | `accio_claim_task` | Accio Work | Atomically claim the next pending task. Returns `claim_token` + lease. |
 | `accio_report_progress` | Accio Work | Heartbeat, progress message, optional percent, lease renewal. |
 | `accio_submit_result` | Accio Work | Submit summary, markdown result and artifact paths/URLs. |
@@ -94,6 +101,7 @@ Extensions:
 | Tool | Caller | Purpose |
 | --- | --- | --- |
 | `accio_review_task` | OpenCode / Codex | Record an independent verdict with checklist and comment. |
+| `accio_submit_late_result` | Accio Work / OpenCode | Record business evidence on a cancelled/failed task without reopening it; use the original token or audited manual reconciliation. |
 | `accio_resolve_expert` | OpenCode / Codex | Rank installed Accio experts and return exact `expert_id`s; ambiguous results require a user choice. |
 | `accio_route_task` | OpenCode / Codex | Decide single expert vs existing team vs new team; returns explicit IDs and rationale. |
 | `accio_list_tasks` | Any | Filtered task list for dashboards and follow-up chains. |
@@ -116,7 +124,7 @@ git clone https://github.com/Moonlit-Pages/accio-work-mcp-bridge.git
 cd accio-work-mcp-bridge
 
 node src/cli.js doctor      # Node version, DB integrity, queue health
-npm test                    # 20 tests: queue + dispatcher + experts + teams
+npm test                    # 26 tests: queue + dispatcher + experts + teams + recovery
 npm run demo                # full submit -> claim -> progress -> result -> review
 node src/cli.js config      # absolute-path config snippets for this machine
 node src/cli.js experts sync # snapshot installed Accio experts (run in the target space)
@@ -177,7 +185,7 @@ See [docs/OPENCODE_SETUP.md](docs/OPENCODE_SETUP.md) for workflow guidance and a
    ACCIO_BRIDGE_HOME=C:\Users\you\.accio-work-bridge
    ```
 
-6. Save and run the built-in connection test. It should report **13 tools**.
+6. Save and run the built-in connection test. It should report **14 tools**.
 
 **Option B — local gateway script (best effort):**
 
