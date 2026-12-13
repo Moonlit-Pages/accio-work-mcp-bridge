@@ -16,7 +16,7 @@ import {
 } from './config.js';
 import { BridgeError, fail, isSqliteBusy } from './errors.js';
 
-const SCHEMA_VERSION = 2;
+const SCHEMA_VERSION = 3;
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS tasks (
@@ -41,6 +41,10 @@ CREATE TABLE IF NOT EXISTS tasks (
   error               TEXT,
   metadata            TEXT,
   idempotency_key     TEXT,
+  delivery_kind       TEXT NOT NULL DEFAULT 'text',
+  delivery_policy     TEXT,
+  delivery_metadata   TEXT,
+  late_delivery_metadata TEXT,
   late_result_summary TEXT,
   late_result         TEXT,
   late_artifacts      TEXT,
@@ -51,6 +55,24 @@ CREATE TABLE IF NOT EXISTS tasks (
   reviewer            TEXT,
   review_comment      TEXT,
   review_checklist    TEXT,
+  review_issues       TEXT,
+  review_evidence     TEXT,
+  review_remediation  TEXT,
+  review_quality      TEXT,
+  fallback_status     TEXT NOT NULL DEFAULT 'none',
+  fallback_id         TEXT,
+  fallback_reason     TEXT,
+  fallback_attempts   TEXT,
+  fallback_evidence   TEXT,
+  fallback_authorized_at INTEGER,
+  fallback_authorized_by TEXT,
+  fallback_result_summary TEXT,
+  fallback_result     TEXT,
+  fallback_artifacts  TEXT,
+  fallback_completed_at INTEGER,
+  fallback_completed_by TEXT,
+  fallback_completion_evidence TEXT,
+  fallback_verification TEXT,
   created_at          INTEGER NOT NULL,
   updated_at          INTEGER NOT NULL,
   claimed_at          INTEGER,
@@ -142,6 +164,11 @@ function publicTask(row, options = {}) {
     result_summary: row.result_summary ?? null,
     result: row.result ?? null,
     artifacts: parseJson(row.artifacts, []),
+    delivery: {
+      kind: row.delivery_kind ?? 'text',
+      policy: parseJson(row.delivery_policy, null),
+      metadata: parseJson(row.delivery_metadata, null)
+    },
     late_result:
       row.late_submitted_at === null || row.late_submitted_at === undefined
         ? null
@@ -149,6 +176,7 @@ function publicTask(row, options = {}) {
             summary: row.late_result_summary ?? null,
             result: row.late_result ?? null,
             artifacts: parseJson(row.late_artifacts, []),
+            delivery_metadata: parseJson(row.late_delivery_metadata, null),
             submitted_at: toIso(row.late_submitted_at),
             submitted_by: row.late_submitted_by ?? null,
             reason: row.late_reason ?? null
@@ -160,8 +188,31 @@ function publicTask(row, options = {}) {
       reviewer: row.reviewer ?? null,
       comment: row.review_comment ?? null,
       checklist: parseJson(row.review_checklist, null),
+      issues: parseJson(row.review_issues, []),
+      evidence: parseJson(row.review_evidence, []),
+      remediation: parseJson(row.review_remediation, []),
+      quality: parseJson(row.review_quality, null),
       reviewed_at: toIso(row.reviewed_at)
     },
+    fallback:
+      !row.fallback_status || row.fallback_status === 'none'
+        ? null
+        : {
+            status: row.fallback_status,
+            id: row.fallback_id ?? null,
+            reason: row.fallback_reason ?? null,
+            attempts: parseJson(row.fallback_attempts, []),
+            evidence: parseJson(row.fallback_evidence, []),
+            authorized_at: toIso(row.fallback_authorized_at),
+            authorized_by: row.fallback_authorized_by ?? null,
+            result_summary: row.fallback_result_summary ?? null,
+            result: row.fallback_result ?? null,
+            artifacts: parseJson(row.fallback_artifacts, []),
+            completed_at: toIso(row.fallback_completed_at),
+            completed_by: row.fallback_completed_by ?? null,
+            completion_evidence: parseJson(row.fallback_completion_evidence, []),
+            verification: parseJson(row.fallback_verification, null)
+          },
     timestamps: {
       created_at: toIso(row.created_at),
       updated_at: toIso(row.updated_at),
@@ -188,7 +239,9 @@ function briefTask(row) {
     claimed_by: row.claimed_by ?? null,
     attempts: Number(row.attempts),
     progress_percent: row.progress_percent === null ? null : Number(row.progress_percent),
+    delivery_kind: row.delivery_kind ?? 'text',
     review_status: row.review_status ?? 'none',
+    fallback_status: row.fallback_status ?? 'none',
     created_at: toIso(row.created_at),
     updated_at: toIso(row.updated_at),
     submitted_at: toIso(row.submitted_at),
@@ -254,7 +307,29 @@ export class BridgeStore {
       ['late_artifacts', 'TEXT'],
       ['late_submitted_at', 'INTEGER'],
       ['late_submitted_by', 'TEXT'],
-      ['late_reason', 'TEXT']
+      ['late_reason', 'TEXT'],
+      ['delivery_kind', "TEXT NOT NULL DEFAULT 'text'"],
+      ['delivery_policy', 'TEXT'],
+      ['delivery_metadata', 'TEXT'],
+      ['late_delivery_metadata', 'TEXT'],
+      ['review_issues', 'TEXT'],
+      ['review_evidence', 'TEXT'],
+      ['review_remediation', 'TEXT'],
+      ['review_quality', 'TEXT'],
+      ['fallback_status', "TEXT NOT NULL DEFAULT 'none'"],
+      ['fallback_id', 'TEXT'],
+      ['fallback_reason', 'TEXT'],
+      ['fallback_attempts', 'TEXT'],
+      ['fallback_evidence', 'TEXT'],
+      ['fallback_authorized_at', 'INTEGER'],
+      ['fallback_authorized_by', 'TEXT'],
+      ['fallback_result_summary', 'TEXT'],
+      ['fallback_result', 'TEXT'],
+      ['fallback_artifacts', 'TEXT'],
+      ['fallback_completed_at', 'INTEGER'],
+      ['fallback_completed_by', 'TEXT'],
+      ['fallback_completion_evidence', 'TEXT'],
+      ['fallback_verification', 'TEXT']
     ];
     for (const [name, type] of additions) {
       if (!columns.has(name)) {
@@ -358,9 +433,9 @@ export class BridgeStore {
         .prepare(
           `INSERT INTO tasks (
              id, parent_id, title, instructions, acceptance_criteria, workspace, priority,
-             status, attempts, metadata, idempotency_key, review_status,
-             created_at, updated_at, due_at
-           ) VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', 0, ?, ?, 'none', ?, ?, ?)`
+             status, attempts, metadata, idempotency_key, delivery_kind, delivery_policy,
+             review_status, created_at, updated_at, due_at
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', 0, ?, ?, ?, ?, 'none', ?, ?, ?)`
         )
         .run(
           id,
@@ -372,6 +447,8 @@ export class BridgeStore {
           priority,
           input.metadata === undefined ? null : JSON.stringify(input.metadata),
           idempotencyKey,
+          input.delivery_kind ?? 'text',
+          input.delivery_policy === undefined ? null : JSON.stringify(input.delivery_policy),
           now,
           now,
           nullable(input.due_at)
@@ -379,7 +456,8 @@ export class BridgeStore {
 
       this.appendEvent(id, 'created', input.actor ?? 'orchestrator', 'Task submitted', {
         parent_id: input.parent_id ?? null,
-        priority
+        priority,
+        delivery_kind: input.delivery_kind ?? 'text'
       });
 
       return { task: publicTask(this.getRaw(id)), created: true, deduplicated: false };
@@ -605,15 +683,16 @@ export class BridgeStore {
         .prepare(
           `UPDATE tasks
            SET status = 'submitted', review_status = 'pending', result_summary = ?,
-               result = ?, artifacts = ?, error = NULL, progress_percent = 100,
-               progress_message = ?, submitted_at = ?, updated_at = ?,
-               claim_token = NULL, lease_expires_at = NULL
+               result = ?, artifacts = ?, delivery_metadata = ?, error = NULL,
+               progress_percent = 100, progress_message = ?, submitted_at = ?,
+               updated_at = ?, claim_token = NULL, lease_expires_at = NULL
            WHERE id = ?`
         )
         .run(
           input.summary,
           input.result ?? input.summary,
           JSON.stringify(artifacts),
+          input.delivery_metadata === undefined ? null : JSON.stringify(input.delivery_metadata),
           input.summary,
           now,
           now,
@@ -622,6 +701,7 @@ export class BridgeStore {
 
       this.appendEvent(row.id, 'submitted', row.claimed_by, input.summary, {
         artifacts: artifacts.length,
+        delivery_kind: row.delivery_kind ?? 'text',
         lease_expired: leaseExpired
       });
 
@@ -816,13 +896,15 @@ export class BridgeStore {
         .prepare(
           `UPDATE tasks
            SET late_result_summary = ?, late_result = ?, late_artifacts = ?,
-               late_submitted_at = ?, late_submitted_by = ?, late_reason = ?, updated_at = ?
+               late_delivery_metadata = ?, late_submitted_at = ?, late_submitted_by = ?,
+               late_reason = ?, updated_at = ?
            WHERE id = ?`
         )
         .run(
           summary,
           result,
           JSON.stringify(artifacts),
+          input.delivery_metadata === undefined ? null : JSON.stringify(input.delivery_metadata),
           now,
           submittedBy,
           input.reason ?? null,
@@ -874,11 +956,29 @@ export class BridgeStore {
         fail('INVALID_ARGUMENT', "verdict must be 'approved' or 'rejected'");
       }
 
+      const issues = Array.isArray(input.issues) ? input.issues : [];
+      const evidence = Array.isArray(input.evidence) ? input.evidence : [];
+      const remediation = Array.isArray(input.remediation) ? input.remediation : [];
+      const quality =
+        input.quality && typeof input.quality === 'object' && !Array.isArray(input.quality)
+          ? input.quality
+          : null;
+
+      if (verdict === 'rejected' && (issues.length === 0 || remediation.length === 0)) {
+        fail(
+          'REVIEW_REMEDIATION_REQUIRED',
+          'A rejected review must include at least one issue and at least one executable remediation action.',
+          { task_id: row.id, issues: issues.length, remediation: remediation.length }
+        );
+      }
+
       this.db
         .prepare(
           `UPDATE tasks
            SET status = ?, review_status = ?, reviewer = ?, review_comment = ?,
-               review_checklist = ?, reviewed_at = ?, finished_at = ?, updated_at = ?
+               review_checklist = ?, review_issues = ?, review_evidence = ?,
+               review_remediation = ?, review_quality = ?, reviewed_at = ?,
+               finished_at = ?, updated_at = ?
            WHERE id = ?`
         )
         .run(
@@ -887,6 +987,10 @@ export class BridgeStore {
           reviewer,
           input.comment ?? null,
           input.checklist === undefined ? null : JSON.stringify(input.checklist),
+          JSON.stringify(issues),
+          JSON.stringify(evidence),
+          JSON.stringify(remediation),
+          quality === null ? null : JSON.stringify(quality),
           now,
           now,
           now,
@@ -896,10 +1000,179 @@ export class BridgeStore {
       this.appendEvent(row.id, verdict, reviewer, input.comment ?? `Review ${verdict}`, {
         reviewer,
         worker: row.claimed_by,
-        checklist: input.checklist ?? null
+        checklist: input.checklist ?? null,
+        issues,
+        evidence,
+        remediation,
+        quality
       });
 
       return { task: publicTask(this.getRaw(row.id)), verdict };
+    });
+  }
+
+  requestFallback(input) {
+    const now = nowMs();
+
+    return this.transaction(() => {
+      const row = this.getRaw(input.task_id);
+      if (!row) fail('TASK_NOT_FOUND', `Task '${input.task_id}' does not exist`);
+
+      if (row.fallback_status && row.fallback_status !== 'none') {
+        if (row.fallback_status === 'authorized') {
+          return { task: publicTask(row), fallback: publicTask(row).fallback, idempotent: true };
+        }
+        fail('FALLBACK_ALREADY_REQUESTED', `Fallback for '${row.id}' is already ${row.fallback_status}`, {
+          task_id: row.id,
+          status: row.fallback_status
+        });
+      }
+
+      if (row.status !== 'rejected' && row.status !== 'failed') {
+        fail(
+          'FALLBACK_NOT_ALLOWED',
+          `Fallback is only allowed after a rejected or failed delivery (status=${row.status})`,
+          { task_id: row.id, status: row.status }
+        );
+      }
+
+      const reviewRemediation = parseJson(row.review_remediation, []);
+      const attempts = Array.isArray(input.attempted_remediations)
+        ? input.attempted_remediations
+        : [];
+      const evidence = Array.isArray(input.evidence) ? input.evidence : [];
+
+      if (
+        row.status === 'rejected' &&
+        (row.review_status !== 'rejected' || reviewRemediation.length === 0)
+      ) {
+        fail(
+          'FALLBACK_PRECONDITIONS_NOT_MET',
+          'A rejected delivery must have a rejected review with executable remediation before fallback.',
+          {
+            task_id: row.id,
+            review_status: row.review_status ?? 'none',
+            review_remediation: reviewRemediation.length
+          }
+        );
+      }
+      if (attempts.length === 0) {
+        fail(
+          'FALLBACK_PRECONDITIONS_NOT_MET',
+          'Fallback requires at least one documented remediation attempt by Accio.',
+          { task_id: row.id, attempted_remediations: 0 }
+        );
+      }
+      if (evidence.length === 0) {
+        fail('FALLBACK_EVIDENCE_REQUIRED', 'Fallback requires evidence of the failed delivery.', {
+          task_id: row.id
+        });
+      }
+
+      const fallbackId = `fb_${row.id}_${now.toString(36)}`;
+      const actor = input.actor ?? 'opencode';
+      this.db
+        .prepare(
+          `UPDATE tasks
+           SET fallback_status = 'authorized', fallback_id = ?, fallback_reason = ?,
+               fallback_attempts = ?, fallback_evidence = ?, fallback_authorized_at = ?,
+               fallback_authorized_by = ?, updated_at = ?
+           WHERE id = ?`
+        )
+        .run(
+          fallbackId,
+          input.reason ?? null,
+          JSON.stringify(attempts),
+          JSON.stringify(evidence),
+          now,
+          actor,
+          now,
+          row.id
+        );
+
+      this.appendEvent(row.id, 'fallback_authorized', actor, input.reason ?? 'Fallback authorized', {
+        fallback_id: fallbackId,
+        attempted_remediations: attempts.length,
+        evidence: evidence.length,
+        review_remediation: reviewRemediation.length
+      });
+
+      const task = publicTask(this.getRaw(row.id));
+      return { task, fallback: task.fallback, idempotent: false };
+    });
+  }
+
+  recordFallbackResult(input) {
+    const now = nowMs();
+
+    return this.transaction(() => {
+      const row = this.getRaw(input.task_id);
+      if (!row) fail('TASK_NOT_FOUND', `Task '${input.task_id}' does not exist`);
+
+      if (row.fallback_status === 'completed') {
+        const same =
+          row.fallback_result_summary === input.summary &&
+          (row.fallback_result ?? '') === (input.result ?? input.summary) &&
+          JSON.stringify(parseJson(row.fallback_artifacts, [])) ===
+            JSON.stringify(input.artifacts ?? []);
+        if (same) {
+          return { task: publicTask(row), fallback: publicTask(row).fallback, idempotent: true };
+        }
+        fail('FALLBACK_ALREADY_COMPLETED', `Fallback for '${row.id}' is already completed`, {
+          task_id: row.id,
+          fallback_id: row.fallback_id ?? null
+        });
+      }
+
+      if (row.fallback_status !== 'authorized') {
+        fail('FALLBACK_NOT_AUTHORIZED', `Fallback for '${row.id}' has not been authorized`, {
+          task_id: row.id,
+          status: row.fallback_status ?? 'none'
+        });
+      }
+      if (!input.fallback_id || input.fallback_id !== row.fallback_id) {
+        fail('FALLBACK_NOT_AUTHORIZED', 'fallback_id does not match the authorized fallback', {
+          task_id: row.id,
+          expected: row.fallback_id ?? null
+        });
+      }
+
+      const artifacts = input.artifacts ?? [];
+      const actor = input.actor ?? 'opencode';
+      this.db
+        .prepare(
+          `UPDATE tasks
+           SET fallback_status = 'completed', fallback_result_summary = ?, fallback_result = ?,
+               fallback_artifacts = ?, fallback_completion_evidence = ?,
+               fallback_completed_at = ?, fallback_completed_by = ?, updated_at = ?
+           WHERE id = ?`
+        )
+        .run(
+          input.summary,
+          input.result ?? input.summary,
+          JSON.stringify(artifacts),
+          JSON.stringify(Array.isArray(input.evidence) ? input.evidence : []),
+          now,
+          actor,
+          now,
+          row.id
+        );
+
+      this.appendEvent(
+        row.id,
+        'fallback_completed',
+        actor,
+        input.summary,
+        {
+          fallback_id: row.fallback_id,
+          handed_back_to: 'accio',
+          artifacts: artifacts.length,
+          evidence: Array.isArray(input.evidence) ? input.evidence.length : 0
+        }
+      );
+
+      const task = publicTask(this.getRaw(row.id));
+      return { task, fallback: task.fallback, idempotent: false };
     });
   }
 
@@ -990,12 +1263,25 @@ export class BridgeStore {
         .prepare('SELECT COUNT(*) AS c FROM tasks WHERE late_submitted_at IS NOT NULL')
         .get()?.c ?? 0
     );
+    const fallbacks = {
+      authorized: Number(
+        this.db
+          .prepare("SELECT COUNT(*) AS c FROM tasks WHERE fallback_status = 'authorized'")
+          .get()?.c ?? 0
+      ),
+      completed: Number(
+        this.db
+          .prepare("SELECT COUNT(*) AS c FROM tasks WHERE fallback_status = 'completed'")
+          .get()?.c ?? 0
+      )
+    };
 
     return {
       db_path: this.dbPath,
       counts,
       total_tasks: Object.values(counts).reduce((sum, value) => sum + value, 0),
       late_results: lateResults,
+      fallbacks,
       active_workers: workers,
       pending_preview: pendingPreview,
       awaiting_review: awaitingReview,

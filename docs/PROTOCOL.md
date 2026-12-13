@@ -16,7 +16,7 @@ The server implements MCP over stdio using newline-delimited JSON-RPC 2.0. It is
 | `initialize` | Returns protocol version, capabilities, server info and usage instructions. |
 | `notifications/initialized` | No response. |
 | `ping` | Returns `{}`. |
-| `tools/list` | Returns all 14 tools with JSON Schemas. |
+| `tools/list` | Returns all 17 tools with JSON Schemas. |
 | `tools/call` | Executes a tool. Business failures are returned as `isError: true` with a JSON text payload. |
 | `resources/list` | Empty list. |
 | `resources/templates/list` | Empty list. |
@@ -55,6 +55,15 @@ Business errors are normal MCP tool results:
 | `LATE_RESULT_NOT_ALLOWED` | Late result on a task that is not `cancelled` or `failed`. |
 | `LATE_RESULT_AUTH_REQUIRED` | Late result without a token or manual `actor` + `reason`. |
 | `LATE_RESULT_ALREADY_RECORDED` | A different late result already exists. |
+| `DELIVERY_POLICY_VIOLATION` | Artifacts violate the task delivery policy (raw video, too few frames, missing metadata). |
+| `REVIEW_REMEDIATION_REQUIRED` | A rejected review lacks issues or executable remediation. |
+| `FALLBACK_NOT_ALLOWED` | Fallback requested before a rejected/failed delivery. |
+| `FALLBACK_PRECONDITIONS_NOT_MET` | Missing rejected review remediation or documented remediation attempts. |
+| `FALLBACK_EVIDENCE_REQUIRED` | Fallback requested without evidence. |
+| `FALLBACK_NOT_AUTHORIZED` | Fallback result recorded without authorization or with a wrong fallback_id. |
+| `FALLBACK_ALREADY_REQUESTED` | Fallback was already authorized/completed. |
+| `FALLBACK_ALREADY_COMPLETED` | A different fallback result is already recorded. |
+| `GOVERNANCE_LESSON_NOT_ALLOWED` | Lesson recorded without a rejected review with issues/remediation. |
 | `REVIEW_NOT_ALLOWED` | Review on a task that is not `submitted`. |
 | `SELF_REVIEW_FORBIDDEN` | Reviewer equals the claiming worker. |
 | `BRIDGE_BUSY` | SQLite still busy after the timeout; retry. |
@@ -84,6 +93,8 @@ Returns the created task, including `task_id` and `status: "pending"`. Reusing a
 
 A failed dispatch does not fail task creation; the periodic automation remains the fallback.
 
+Optional `delivery` policy: `{kind: "text"|"images"|"video_frames", frame_count, frame_format, metadata_required, min_images}`. The default is `text`. For `video_frames`, at least `frame_count` extracted images and `delivery_metadata` are required; raw video artifacts are rejected.
+
 ### `accio_resolve_expert`
 
 Required: `query` (task title plus goal, platform, artifact and constraints). Optional:
@@ -107,7 +118,7 @@ require session dispatch; gateway mode rejects them.
 
 With `task_id`: returns the task, lease countdown, progress, review state and optionally the last 50 events.
 
-Without `task_id`: returns queue counts, `late_results` count, active workers, up to 10 pending tasks, up to 10 tasks awaiting review and the age of the oldest pending task.
+Without `task_id`: returns queue counts, `late_results`, `fallbacks`, active workers, up to 10 pending tasks, up to 10 tasks awaiting review and the age of the oldest pending task.
 
 `wait_seconds` (0–110) long-polls until `updated_at` changes. Use it instead of a busy loop.
 
@@ -115,7 +126,7 @@ Without `task_id`: returns queue counts, `late_results` count, active workers, u
 
 Required: `task_id`. Optional: `wait_seconds` (0–110), `include_events`.
 
-`ready` is true when status is one of `submitted`, `approved`, `rejected`, `failed`, `cancelled`, or when a late result has been recorded. The response includes `late_result` and `late: true` for a cancelled/failed task with business evidence. The full task is included so callers can inspect artifacts, error and review metadata.
+`ready` is true when status is one of `submitted`, `approved`, `rejected`, `failed`, `cancelled`, or when a late result has been recorded. The response includes `delivery`, `late_result`/`late`, `fallback`, and `task.review` with structured issues/evidence/remediation. The full task is included so callers can inspect artifacts, error and review metadata.
 
 ### `accio_cancel_task`
 
@@ -160,9 +171,11 @@ Moves `claimed` to `running`, stores the latest progress, renews the lease and a
 
 ### `accio_submit_result`
 
-Required: `task_id`, `claim_token`, `summary`. Optional: `result` (markdown), `artifacts` (array of strings or objects).
+Required: `task_id`, `claim_token`, `summary`. Optional: `result` (markdown), `artifacts` (array of strings or objects), `delivery_metadata` (object).
 
 Artifact objects may contain `name`, `path`, `url`, `description`, `mime_type`, `bytes`.
+
+Before the state change, the bridge validates the artifacts against the task `delivery` policy. Raw video artifacts return `DELIVERY_POLICY_VIOLATION` with `VIDEO_ARTIFACT_FORBIDDEN`. For `video_frames`, `delivery_metadata` must contain `frame_count` and `frames[{index,timestamp_seconds,file}]`, and each `file` must match a delivered image.
 
 Sets status `submitted`, `review_status` `pending`, progress 100, clears the claim token and lease, and appends a `submitted` event. If the lease had already expired but the token still matched, the response includes `lease_expired: true`.
 
@@ -182,9 +195,39 @@ Required: `task_id`, `claim_token`, `error`. Optional: `retryable` (default fals
 
 ### `accio_review_task`
 
-Required: `task_id`, `verdict` (`approved` | `rejected`), `reviewer`. Optional: `comment`, `checklist` (object).
+Required: `task_id`, `verdict` (`approved` | `rejected`), `reviewer`. Optional: `comment`, `checklist` (object), `issues` (array), `evidence` (array), `remediation` (array of executable actions), `quality` (object).
 
-Requires status `submitted`. Rejects self-review. `comment` is required for `rejected`. Sets `review_status`, `reviewer`, `review_comment`, `review_checklist`, `reviewed_at`, `finished_at` and appends the verdict event.
+Requires status `submitted`. Rejects self-review. `comment`, at least one `issues` item and at least one `remediation` action are required for `rejected`; otherwise `REVIEW_REMEDIATION_REQUIRED`. Sets `review_status`, `reviewer`, `review_comment`, `review_checklist`, structured review fields, `reviewed_at`, `finished_at` and appends the verdict event.
+
+### `accio_request_fallback`
+
+Required: `task_id`, `reason`, `attempted_remediations`, `evidence`. Optional: `actor` (default `opencode`).
+
+Allowed only for `rejected`/`failed` tasks. A rejected task must have a rejected review with
+executable remediation. The caller must provide at least one attempted remediation and at
+least one evidence item. On success sets `fallback_status=authorized`, a `fallback_id`, the
+reason, attempts and evidence; appends `fallback_authorized`. OpenCode must not execute an
+Accio task before this authorization.
+
+### `accio_record_fallback_result`
+
+Required: `task_id`, `fallback_id`, `summary`. Optional: `result`, `artifacts`,
+`delivery_metadata`, `evidence`, `actor`.
+
+Requires a matching authorized fallback. Validates the delivery policy, records the fallback
+result/evidence and sets `fallback_status=completed` with a `fallback_completed` event
+(`handed_back_to: "accio"`). The original task status is unchanged. Recording without
+authorization returns `FALLBACK_NOT_AUTHORIZED`.
+
+### `accio_record_lesson`
+
+Required: `task_id`, `constraint`, `regression_check`. Optional: `event_id`, `notes`,
+`actor`.
+
+Allowed only after a rejected review with issues and remediation. Appends a lesson to
+`governance/lessons.jsonl`, a constraint to `governance/CONSTRAINTS.md`, a row to
+`governance/REGRESSION.md`, and a `governance_lesson` event on the task. The lesson links the
+task id and rejected-review event id and is idempotent for the same review.
 
 ### `accio_list_tasks`
 
@@ -198,7 +241,7 @@ Returns version, absolute database path, file size, counts, process id, Node ver
 
 ## Event types
 
-`created`, `claimed`, `progress`, `submitted`, `approved`, `rejected`, `failed`, `retry_scheduled`, `cancelled`, `lease_expired`, `late_result`.
+`created`, `claimed`, `progress`, `submitted`, `approved`, `rejected`, `failed`, `retry_scheduled`, `cancelled`, `lease_expired`, `late_result`, `fallback_authorized`, `fallback_completed`, `governance_lesson`.
 
 Events are returned oldest first and include `id`, `task_id`, `type`, `actor`, `message`, `data` and `at`.
 
@@ -265,7 +308,9 @@ CREATE TABLE events (
 CREATE INDEX idx_events_task ON events(task_id, id);
 ```
 
-Schema version is stored in `PRAGMA user_version` (currently `1`).
+Additional columns track delivery (`delivery_kind`, `delivery_policy`, `delivery_metadata`, `late_delivery_metadata`), structured review (`review_issues`, `review_evidence`, `review_remediation`, `review_quality`) and the fallback gate (`fallback_status`, `fallback_id`, reason/attempts/evidence, result and completion evidence). See `src/db.js` for the full DDL.
+
+Schema version is stored in `PRAGMA user_version` (currently `3`).
 
 ## Environment variables
 
@@ -276,6 +321,7 @@ Schema version is stored in `PRAGMA user_version` (currently `1`).
 | `ACCIO_BRIDGE_LOG` | unset | `debug` logs requests to stderr. |
 | `ACCIO_BRIDGE_MAX_RESULT_BYTES` | `8388608` | Result/brief payload limit. |
 | `ACCIO_BRIDGE_ALLOW_SELF_REVIEW` | unset | `1` disables the self-review guard. |
+| `ACCIO_BRIDGE_GOVERNANCE_DIR` | `<repo>/governance` | Directory for lessons/constraints/regression checks. |
 | `ACCIO_BRIDGE_DISPATCH_MODE` | `off` | `session`, `gateway` or `webhook` to wake an Accio automation after submit. |
 | `ACCIO_BRIDGE_AUTOMATION_ID` | unset | Accio automation id for gateway dispatch. |
 | `ACCIO_GATEWAY_URL` | auto-discovered | Local Gateway URL override. |

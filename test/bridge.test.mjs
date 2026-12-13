@@ -208,11 +208,14 @@ test('two MCP client processes share one queue end to end', async () => {
       'accio_report_progress',
       'accio_submit_result',
       'accio_submit_late_result',
+      'accio_request_fallback',
+      'accio_record_fallback_result',
+      'accio_record_lesson',
       'accio_report_error'
     ]) {
       assert.ok(names.includes(required), `missing tool ${required}`);
     }
-    assert.equal(names.length, 14);
+    assert.equal(names.length, 17);
     assert.ok(names.includes('accio_resolve_expert'));
     assert.ok(names.includes('accio_route_task'));
 

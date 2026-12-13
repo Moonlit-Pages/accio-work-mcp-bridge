@@ -22,8 +22,6 @@ Agent 之间的交接通常停留在对话里：一个 Agent 写一段话，另�
 - **强制独立审核**：审核者必须不同于执行者。
 - **自包含任务书**：Worker 拿到的是完整指令和验收标准，而不是编排方的私有上下文。
 
-![Accio Work MCP Bridge](./assets/accio-bridge-cn.png)
-
 ## 架构
 
 ```mermaid
@@ -101,14 +99,21 @@ stateDiagram-v2
 
 | 工具 | 调用方 | 作用 |
 | --- | --- | --- |
-| `accio_review_task` | OpenCode / Codex | 记录独立审核结论、检查清单和意见。 |
+| `accio_review_task` | OpenCode / Codex | 记录独立审核结论、检查清单、问题、证据和可执行整改。 |
 | `accio_submit_late_result` | Accio Work / OpenCode | 在已取消/失败任务上补录业务结果，不重开任务；支持原 token 或带审计的手工对账。 |
+| `accio_request_fallback` | OpenCode | 仅在拒绝/失败交付、已尝试整改且有证据后，授权 OpenCode 兜底。 |
+| `accio_record_fallback_result` | OpenCode | 记录已授权的兜底结果并交回 Accio；不改变原任务状态。 |
+| `accio_record_lesson` | OpenCode | 审核拒绝后，把约束和回归检查写入 `governance/`。 |
 | `accio_resolve_expert` | OpenCode / Codex | 对已安装专家排名，返回精确 `expert_id`；歧义时必须由用户选择。 |
 | `accio_route_task` | OpenCode / Codex | 判断单专家 / 现有专家团 / 新建专家团，返回明确 ID 和理由。 |
 | `accio_list_tasks` | 任意 | 按状态、Worker、父任务过滤任务列表。 |
 | `accio_health` | 任意 | 返回版本、数据库路径、任务计数和运行信息。 |
 
 `accio_review_task` 是闭环的关键：编排方必须自己检查文件和测试，再记录 `approved` 或 `rejected`。默认禁止自审（`reviewer` 不能等于 `claimed_by`），除非显式设置 `ACCIO_BRIDGE_ALLOW_SELF_REVIEW=1`。
+
+交付策略和恢复闭环见 [docs/DELIVERY_AND_REVIEW.md](docs/DELIVERY_AND_REVIEW.md)：
+`text` / `images` / `video_frames`（抽帧图片 + 元数据，禁止原始视频）、结构化拒绝与整改、
+受门禁控制的 OpenCode 兜底，以及 `governance/` 下的治理 lessons。
 
 ## 环境要求
 
@@ -125,7 +130,7 @@ git clone https://github.com/Moonlit-Pages/accio-work-mcp-bridge.git
 cd accio-work-mcp-bridge
 
 node src/cli.js doctor      # 检查 Node 版本、数据库完整性和队列状态
-npm test                    # 26 个测试：队列 + 触发器 + 专家 + 专家团 + 恢复
+npm test                    # 35 个测试：队列 + 触发器 + 专家 + 专家团 + 恢复 + 交付
 npm run demo                # 完整演示：下发 -> 领取 -> 进度 -> 结果 -> 审核
 node src/cli.js config      # 输出本机绝对路径的 MCP 配置片段
 node src/cli.js experts sync # 同步当前 Accio 空间已安装专家
@@ -186,7 +191,7 @@ node src/cli.js experts sync # 同步当前 Accio 空间已安装专家
    ACCIO_BRIDGE_HOME=C:\Users\you\.accio-work-bridge
    ```
 
-6. 保存并执行连接测试，应显示 **14 个工具**。
+6. 保存并执行连接测试，应显示 **17 个工具**。
 
 **方式 B：本地 Gateway 脚本（尽力而为）**
 

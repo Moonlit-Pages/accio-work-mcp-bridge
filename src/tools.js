@@ -15,6 +15,8 @@ import {
 } from './config.js';
 import { fail } from './errors.js';
 import { dispatchTask } from './dispatch.js';
+import { normalizeDelivery, validateDelivery } from './delivery.js';
+import { recordLesson } from './governance.js';
 import {
   findExpert,
   loadExpertRegistry,
@@ -104,6 +106,32 @@ function readArtifacts(args) {
     }
     return item;
   });
+}
+
+function readArray(args, name) {
+  const value = args[name];
+  if (value === undefined || value === null) return [];
+  if (!Array.isArray(value)) fail('INVALID_ARGUMENT', `${name} must be an array`);
+  return value;
+}
+
+function validateTaskDelivery(store, taskId, artifacts, deliveryMetadata) {
+  const task = store.getTask(taskId);
+  if (!task) fail('TASK_NOT_FOUND', `Task '${taskId}' does not exist`);
+  const policy = task.delivery?.policy ?? { kind: task.delivery?.kind ?? 'text' };
+  const validation = validateDelivery({
+    delivery: policy,
+    artifacts,
+    deliveryMetadata
+  });
+  if (!validation.ok) {
+    fail('DELIVERY_POLICY_VIOLATION', 'Delivery does not satisfy the task delivery policy', {
+      task_id: taskId,
+      delivery_kind: task.delivery?.kind ?? 'text',
+      issues: validation.issues
+    });
+  }
+  return { task, validation };
 }
 
 function parseDueAt(value) {
@@ -384,6 +412,19 @@ export function buildTools(store) {
           type: 'object',
           description: 'Small JSON object for trace ids, repo, branch or other labels.'
         },
+        delivery: {
+          type: 'object',
+          additionalProperties: false,
+          description:
+            'Delivery policy. text (default), images, or video_frames. Video tasks must deliver extracted images plus frame metadata; raw video artifacts are rejected.',
+          properties: {
+            kind: { type: 'string', enum: ['text', 'images', 'video_frames'], default: 'text' },
+            frame_count: { type: 'integer', minimum: 1, maximum: 120, default: 6 },
+            frame_format: { type: 'string', enum: ['jpg', 'jpeg', 'png', 'webp'], default: 'jpg' },
+            metadata_required: { type: 'boolean', default: true },
+            min_images: { type: 'integer', minimum: 1, maximum: 50, default: 1 }
+          }
+        },
         idempotency_key: {
           type: 'string',
           description: 'Optional unique key. Re-submitting with the same key returns the existing task.'
@@ -406,6 +447,7 @@ export function buildTools(store) {
       const parentId = readOptionalString(input, 'parent_id');
       const dueAt = parseDueAt(input.due_at);
       const metadata = readObject(input, 'metadata');
+      const delivery = normalizeDelivery(readObject(input, 'delivery'));
       const idempotencyKey = readOptionalString(input, 'idempotency_key', 200);
       const actor = readOptionalString(input, 'actor') ?? 'opencode';
       const expertId = readOptionalString(input, 'expert_id');
@@ -525,7 +567,8 @@ export function buildTools(store) {
               team_agent_ids: team.member_ids
             }
           : {}),
-        ...(requiredSkill ? { required_skill: requiredSkill } : {})
+        ...(requiredSkill ? { required_skill: requiredSkill } : {}),
+        ...(delivery.kind !== 'text' ? { delivery } : {})
       };
 
       if (resultSize(instructions, acceptanceCriteria, mergedMetadata) > MAX_RESULT_BYTES) {
@@ -542,6 +585,8 @@ export function buildTools(store) {
         due_at: dueAt,
         metadata: mergedMetadata,
         idempotency_key: idempotencyKey,
+        delivery_kind: delivery.kind,
+        delivery_policy: delivery,
         actor
       });
 
@@ -697,8 +742,10 @@ export function buildTools(store) {
         result_summary: task.result_summary,
         result: task.result,
         artifacts: task.artifacts,
+        delivery: task.delivery,
         late_result: task.late_result,
         late: Boolean(task.late_result),
+        fallback: task.fallback,
         error: task.error,
         review: task.review,
         timestamps: task.timestamps,
@@ -783,6 +830,56 @@ export function buildTools(store) {
         checklist: {
           type: 'object',
           description: 'Optional structured checklist, for example {"tests":true,"docs":false}.'
+        },
+        issues: {
+          type: 'array',
+          description: 'Issue list for a rejected delivery. Each item may be a string or an object.',
+          items: {
+            anyOf: [
+              { type: 'string' },
+              {
+                type: 'object',
+                properties: {
+                  id: { type: 'string' },
+                  severity: { type: 'string' },
+                  requirement: { type: 'string' },
+                  observed: { type: 'string' },
+                  expected: { type: 'string' },
+                  evidence: { type: 'string' }
+                }
+              }
+            ]
+          }
+        },
+        evidence: {
+          type: 'array',
+          description: 'Evidence supporting the verdict (paths, URLs, logs, readback values).',
+          items: {
+            anyOf: [{ type: 'string' }, { type: 'object' }]
+          }
+        },
+        remediation: {
+          type: 'array',
+          description:
+            'Executable remediation actions. Required when rejecting; use concrete code/tool/skill/plugin/MCP/CLI/GitHub actions.',
+          items: {
+            type: 'object',
+            properties: {
+              action: { type: 'string' },
+              kind: {
+                type: 'string',
+                description: 'code | tool-call | skill | plugin | mcp | cli | github | install | other'
+              },
+              command: { type: 'string' },
+              target: { type: 'string' },
+              acceptance: { type: 'string' }
+            },
+            required: ['action']
+          }
+        },
+        quality: {
+          type: 'object',
+          description: 'Optional quality assessment, for example {score, delivery_ok, checks}.'
         }
       },
       required: ['task_id', 'verdict', 'reviewer']
@@ -799,9 +896,211 @@ export function buildTools(store) {
         verdict,
         reviewer: readString(input, 'reviewer', { required: true, maxLength: 120 }),
         comment,
-        checklist: readObject(input, 'checklist')
+        checklist: readObject(input, 'checklist'),
+        issues: readArray(input, 'issues'),
+        evidence: readArray(input, 'evidence'),
+        remediation: readArray(input, 'remediation'),
+        quality: readObject(input, 'quality')
       });
       return publicSummary({ ...result, task: result.task });
+    }
+  });
+
+  tools.push({
+    name: 'accio_request_fallback',
+    title: 'Authorize OpenCode fallback',
+    description:
+      'Request permission for OpenCode to complete an Accio task after a rejected/failed delivery and documented remediation attempts. The bridge refuses fallback without a rejected review, executable remediation, at least one attempted remediation and evidence. Default behavior is still Accio-first.',
+    annotations: {
+      title: 'Authorize OpenCode fallback',
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false
+    },
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        task_id: { type: 'string' },
+        reason: { type: 'string', description: 'Why Accio cannot complete the task after remediation.' },
+        attempted_remediations: {
+          type: 'array',
+          description: 'What Accio already tried; each item should include action and outcome.',
+          items: {
+            anyOf: [
+              { type: 'string' },
+              {
+                type: 'object',
+                properties: {
+                  action: { type: 'string' },
+                  result: { type: 'string' },
+                  evidence: { type: 'string' }
+                }
+              }
+            ]
+          }
+        },
+        evidence: {
+          type: 'array',
+          description: 'Evidence of the failed delivery and remediation attempts.',
+          items: {
+            anyOf: [{ type: 'string' }, { type: 'object' }]
+          }
+        },
+        actor: { type: 'string', default: 'opencode' }
+      },
+      required: ['task_id', 'reason', 'attempted_remediations', 'evidence']
+    },
+    handler(args) {
+      const input = asArgs(args);
+      const result = store.requestFallback({
+        task_id: readString(input, 'task_id', { required: true }),
+        reason: readString(input, 'reason', { required: true, maxLength: 4000 }),
+        attempted_remediations: readArray(input, 'attempted_remediations'),
+        evidence: readArray(input, 'evidence'),
+        actor: readOptionalString(input, 'actor') ?? 'opencode'
+      });
+      return publicSummary({ ...result, task_id: result.task.id, fallback: result.fallback });
+    }
+  });
+
+  tools.push({
+    name: 'accio_record_fallback_result',
+    title: 'Record OpenCode fallback result',
+    description:
+      'Record the result OpenCode produced after an authorized fallback, then hand it back to Accio for verification. Requires a matching fallback_id and an authorized fallback; the original task status is unchanged.',
+    annotations: {
+      title: 'Record OpenCode fallback result',
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false
+    },
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        task_id: { type: 'string' },
+        fallback_id: { type: 'string' },
+        summary: { type: 'string', description: 'What OpenCode completed and where the evidence is.' },
+        result: { type: 'string', description: 'Full markdown result and verification.' },
+        artifacts: {
+          type: 'array',
+          items: {
+            anyOf: [
+              { type: 'string' },
+              {
+                type: 'object',
+                properties: {
+                  name: { type: 'string' },
+                  path: { type: 'string' },
+                  url: { type: 'string' },
+                  description: { type: 'string' },
+                  mime_type: { type: 'string' },
+                  bytes: { type: 'integer' }
+                }
+              }
+            ]
+          }
+        },
+        delivery_metadata: {
+          type: 'object',
+          description:
+            'Required for video_frames delivery: frame_count and frames[{index,timestamp_seconds,file}].'
+        },
+        evidence: {
+          type: 'array',
+          items: {
+            anyOf: [{ type: 'string' }, { type: 'object' }]
+          }
+        },
+        actor: { type: 'string', default: 'opencode' }
+      },
+      required: ['task_id', 'fallback_id', 'summary']
+    },
+    handler(args) {
+      const input = asArgs(args);
+      const taskId = readString(input, 'task_id', { required: true });
+      const artifacts = readArtifacts(input);
+      const deliveryMetadata = readObject(input, 'delivery_metadata');
+      validateTaskDelivery(store, taskId, artifacts, deliveryMetadata);
+      const result = store.recordFallbackResult({
+        task_id: taskId,
+        fallback_id: readString(input, 'fallback_id', { required: true }),
+        summary: readString(input, 'summary', { required: true, maxLength: 8000 }),
+        result: readOptionalString(input, 'result', MAX_RESULT_BYTES),
+        artifacts,
+        evidence: readArray(input, 'evidence'),
+        actor: readOptionalString(input, 'actor') ?? 'opencode'
+      });
+      return publicSummary({ ...result, task_id: taskId, fallback: result.fallback });
+    }
+  });
+
+  tools.push({
+    name: 'accio_record_lesson',
+    title: 'Record governance lesson',
+    description:
+      'After a rejected review, append a constraint and a recheckable regression check to the governance files. Links the lesson to the task and rejected-review event; idempotent for the same review.',
+    annotations: {
+      title: 'Record governance lesson',
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false
+    },
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        task_id: { type: 'string' },
+        constraint: { type: 'string', description: 'The new or updated rule to prevent recurrence.' },
+        regression_check: {
+          description: 'A command or object with command/expected that can be rerun.',
+          anyOf: [
+            { type: 'string' },
+            {
+              type: 'object',
+              properties: {
+                command: { type: 'string' },
+                expected: { type: 'string' }
+              },
+              required: ['command']
+            }
+          ]
+        },
+        event_id: { type: 'string', description: 'Optional review event id to link.' },
+        notes: { type: 'string' },
+        actor: { type: 'string', default: 'opencode' }
+      },
+      required: ['task_id', 'constraint', 'regression_check']
+    },
+    handler(args) {
+      const input = asArgs(args);
+      const taskId = readString(input, 'task_id', { required: true });
+      const task = store.getTask(taskId);
+      if (!task) fail('TASK_NOT_FOUND', `Task '${taskId}' does not exist`);
+      const events = store.getEvents(taskId, 100);
+      const rejected = [...events].reverse().find((event) => event.type === 'rejected');
+      const actor = readOptionalString(input, 'actor') ?? 'opencode';
+      const lesson = recordLesson({
+        task,
+        eventId: readOptionalString(input, 'event_id') ?? rejected?.id ?? task.review.reviewed_at,
+        constraint: readString(input, 'constraint', { required: true, maxLength: 4000 }),
+        regressionCheck: input.regression_check,
+        notes: readOptionalString(input, 'notes'),
+        actor
+      });
+      if (!lesson.idempotent) {
+        store.appendEvent(taskId, 'governance_lesson', actor, lesson.lesson.constraint, {
+          lesson_id: lesson.lesson.lesson_id,
+          event_id: lesson.lesson.event_id,
+          files: lesson.files,
+          regression_check: lesson.lesson.regression_check
+        });
+      }
+      return publicSummary({ task_id: taskId, ...lesson });
     }
   });
 
@@ -1001,6 +1300,11 @@ export function buildTools(store) {
               }
             ]
           }
+        },
+        delivery_metadata: {
+          type: 'object',
+          description:
+            'Required for video_frames delivery: frame_count and frames[{index,timestamp_seconds,file}]. Raw video artifacts are forbidden.'
         }
       },
       required: ['task_id', 'claim_token', 'summary']
@@ -1012,17 +1316,20 @@ export function buildTools(store) {
       const summary = readString(input, 'summary', { required: true, maxLength: 8000 });
       const result = readOptionalString(input, 'result', MAX_RESULT_BYTES);
       const artifacts = readArtifacts(input);
+      const deliveryMetadata = readObject(input, 'delivery_metadata');
 
       if (resultSize(result, summary, artifacts) > MAX_RESULT_BYTES) {
         fail('PAYLOAD_TOO_LARGE', `Result exceeds ${MAX_RESULT_BYTES} bytes`);
       }
+      validateTaskDelivery(store, taskId, artifacts, deliveryMetadata);
 
       const submitted = store.submitResult({
         task_id: taskId,
         claim_token: claimToken,
         summary,
         result,
-        artifacts
+        artifacts,
+        delivery_metadata: deliveryMetadata
       });
 
       return publicSummary({
@@ -1080,6 +1387,11 @@ export function buildTools(store) {
             ]
           }
         },
+        delivery_metadata: {
+          type: 'object',
+          description:
+            'Required for video_frames delivery: frame_count and frames[{index,timestamp_seconds,file}]. Raw video artifacts are forbidden.'
+        },
         claim_token: {
           type: 'string',
           description:
@@ -1104,16 +1416,19 @@ export function buildTools(store) {
       const summary = readString(input, 'summary', { required: true, maxLength: 8000 });
       const result = readOptionalString(input, 'result', MAX_RESULT_BYTES);
       const artifacts = readArtifacts(input);
+      const deliveryMetadata = readObject(input, 'delivery_metadata');
 
       if (resultSize(result, summary, artifacts) > MAX_RESULT_BYTES) {
         fail('PAYLOAD_TOO_LARGE', `Result exceeds ${MAX_RESULT_BYTES} bytes`);
       }
+      validateTaskDelivery(store, taskId, artifacts, deliveryMetadata);
 
       const late = store.submitLateResult({
         task_id: taskId,
         summary,
         result,
         artifacts,
+        delivery_metadata: deliveryMetadata,
         claim_token: readOptionalString(input, 'claim_token'),
         actor: readOptionalString(input, 'actor'),
         reason: readOptionalString(input, 'reason')

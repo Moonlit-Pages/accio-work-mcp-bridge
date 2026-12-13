@@ -22,8 +22,6 @@ Agent hand-off is usually chat-shaped: one agent writes a paragraph, another age
 - **Independent review is enforced** — the reviewer must differ from the worker.
 - **Self-contained briefs** — the worker gets instructions and acceptance criteria, not the orchestrator's private context.
 
-![Accio Work MCP Bridge](./assets/accio-bridge-en.png)
-
 ## Architecture
 
 ```mermaid
@@ -102,14 +100,23 @@ Extensions:
 
 | Tool | Caller | Purpose |
 | --- | --- | --- |
-| `accio_review_task` | OpenCode / Codex | Record an independent verdict with checklist and comment. |
+| `accio_review_task` | OpenCode / Codex | Record an independent verdict with checklist, issues, evidence and executable remediation. |
 | `accio_submit_late_result` | Accio Work / OpenCode | Record business evidence on a cancelled/failed task without reopening it; use the original token or audited manual reconciliation. |
+| `accio_request_fallback` | OpenCode | Authorize OpenCode fallback only after a rejected/failed delivery, remediation attempts and evidence. |
+| `accio_record_fallback_result` | OpenCode | Record the authorized fallback result and hand it back to Accio; task status is unchanged. |
+| `accio_record_lesson` | OpenCode | After a rejected review, append a constraint and regression check to `governance/`. |
 | `accio_resolve_expert` | OpenCode / Codex | Rank installed Accio experts and return exact `expert_id`s; ambiguous results require a user choice. |
 | `accio_route_task` | OpenCode / Codex | Decide single expert vs existing team vs new team; returns explicit IDs and rationale. |
 | `accio_list_tasks` | Any | Filtered task list for dashboards and follow-up chains. |
 | `accio_health` | Any | Version, DB path, counts and runtime checks. |
 
 `accio_review_task` is what closes the loop: the orchestrator must inspect artifacts itself and then record `approved` or `rejected`. Self-review is rejected unless `ACCIO_BRIDGE_ALLOW_SELF_REVIEW=1` is set.
+
+Delivery policies and the recovery loop are documented in
+[docs/DELIVERY_AND_REVIEW.md](docs/DELIVERY_AND_REVIEW.md):
+`text` / `images` / `video_frames` (frames + metadata, never raw video), structured
+rejection with remediation, gated OpenCode fallback, and governance lessons under
+`governance/`.
 
 ## Requirements
 
@@ -126,7 +133,7 @@ git clone https://github.com/Moonlit-Pages/accio-work-mcp-bridge.git
 cd accio-work-mcp-bridge
 
 node src/cli.js doctor      # Node version, DB integrity, queue health
-npm test                    # 26 tests: queue + dispatcher + experts + teams + recovery
+npm test                    # 35 tests: queue + dispatcher + experts + teams + recovery + delivery
 npm run demo                # full submit -> claim -> progress -> result -> review
 node src/cli.js config      # absolute-path config snippets for this machine
 node src/cli.js experts sync # snapshot installed Accio experts (run in the target space)
@@ -187,7 +194,7 @@ See [docs/OPENCODE_SETUP.md](docs/OPENCODE_SETUP.md) for workflow guidance and a
    ACCIO_BRIDGE_HOME=C:\Users\you\.accio-work-bridge
    ```
 
-6. Save and run the built-in connection test. It should report **14 tools**.
+6. Save and run the built-in connection test. It should report **17 tools**.
 
 **Option B — local gateway script (best effort):**
 

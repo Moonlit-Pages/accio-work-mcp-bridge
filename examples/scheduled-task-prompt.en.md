@@ -22,9 +22,12 @@ In this run, do exactly one thing: claim one task and complete it.
 2. `mcp_call` returns text. Parse the JSON inside it. If `task` is `null`: reply only `NO_TASK` and end the run immediately. If the error code is `WORKER_BUSY`, you already have an active task: end this run and do not claim another task. Do not create your own task and do not guess what the user wants.
 
 3. If you received a task:
-   - Read `task.instructions`, `task.acceptance_criteria` and `task.workspace`.
+   - Read `task.instructions`, `task.acceptance_criteria`, `task.workspace` and `task.delivery`.
    - Modify files only inside `workspace`, unless the brief explicitly requires another path.
    - Keep `claim_token` private. Do not show it to the user and do not write it to any file.
+   - If `task.delivery.kind` is `video_frames`: run `node scripts/extract-video-frames.mjs --input <video> --out <frames-dir> --count <task.delivery.frame_count>` (ffmpeg required). Submit the extracted image files plus `frames.json` and a `delivery_metadata` object with `frame_count` and `frames[{index,timestamp_seconds,file}]`. Never submit the source video as an artifact.
+   - If `task.delivery.kind` is `images`: include the required image artifacts.
+   - Raw video artifacts are rejected by the bridge.
 
 4. For long work, report progress through `mcp_call` every 10–20 minutes:
    ```json
@@ -52,11 +55,12 @@ In this run, do exactly one thing: claim one task and complete it.
        "claim_token": "<claim_token>",
        "summary": "one paragraph describing the outcome and where the deliverables are",
        "result": "markdown: changed files, commands run, verification output",
-       "artifacts": [{ "name": "report.md", "path": "<absolute path that exists>" }]
+       "artifacts": [{ "name": "report.md", "path": "<absolute path that exists>" }],
+       "delivery_metadata": { "frame_count": 6, "frames": [{ "index": 1, "timestamp_seconds": 0.5, "file": "<absolute frame path>" }] }
      }
    }
    ```
-   `artifacts` must be real absolute paths or URLs. Never invent paths.
+   `artifacts` must be real absolute paths or URLs. Never invent paths. `delivery_metadata` is required for `video_frames`; never include the source video in `artifacts`.
 
 6. If you cannot finish, report through `mcp_call`:
    ```json

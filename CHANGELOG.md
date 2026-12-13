@@ -5,6 +5,25 @@ All notable changes to this project are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- Delivery policies for `text`, `images` and `video_frames`. Video delivery requires
+  extracted image frames plus `delivery_metadata`; raw video artifacts are rejected with
+  `VIDEO_ARTIFACT_FORBIDDEN`.
+- `scripts/extract-video-frames.mjs` for deterministic ffmpeg frame extraction and
+  `frames.json` metadata. It never copies the source video to the output directory.
+- Structured reviews: `issues`, `evidence`, `remediation` and `quality`. A rejected review
+  now requires executable remediation.
+- Gated OpenCode fallback: `accio_request_fallback` and `accio_record_fallback_result`.
+  Fallback requires a rejected/failed delivery, remediation attempts and evidence; the
+  original task status is unchanged and the result is handed back to Accio.
+- Governance closure: `accio_record_lesson` appends constraints and regression checks to
+  `governance/lessons.jsonl`, `governance/CONSTRAINTS.md` and `governance/REGRESSION.md`.
+- End-to-end delivery/review/fallback/governance tests, including ffmpeg frame extraction
+  when ffmpeg is available.
+
 ## [1.2.1] - 2026-12-13
 
 ### Added

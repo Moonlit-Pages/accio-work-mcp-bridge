@@ -30,6 +30,29 @@ Procedure:
 Never approve without verification. Never put credentials in a task brief.
 Never review a task claimed by the same identity.
 
+## Delivery and review
+
+- Set the task `delivery` policy when submitting: `text` (default), `images`, or
+  `video_frames`.
+- For `video_frames`, require extracted image frames plus `delivery_metadata`
+  (`frame_count`, `frames[{index,timestamp_seconds,file}]`). Never submit the source video
+  as an artifact; raw video artifacts are rejected by the bridge.
+- Review every delivery against `acceptance_criteria`. A rejected review must include
+  `issues` and executable `remediation` (code, tool call, skill, plugin, MCP, CLI, install,
+  GitHub). Include evidence paths/readback values.
+- After a rejected review, record a governance lesson with `accio_record_lesson`: a
+  constraint and a recheckable regression command. The lesson links the task and rejected
+  review event and is written under `governance/`.
+
+## Fallback gate
+
+Accio is the default executor. OpenCode may complete a task only after
+`accio_request_fallback` authorizes it. The gate requires a rejected/failed delivery, a
+rejected review with remediation, at least one documented remediation attempt and evidence.
+Record the OpenCode result with `accio_record_fallback_result`; the original task status is
+unchanged and the result is handed back to Accio for verification. Never run an Accio task
+by default, and never record a fallback result without authorization.
+
 ## Cancellation and late results
 
 - A foreground shell timeout is not proof that the worker is dead. Check

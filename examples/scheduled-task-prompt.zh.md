@@ -22,9 +22,12 @@
 2. `mcp_call` 的返回值是文本，解析其中的 JSON。如果 `task` 为 `null`：只回复 `NO_TASK`，立即结束本轮。如果错误码是 `WORKER_BUSY`，说明你已有活动任务：结束本轮，不要领取第二个任务。不要创建任务，不要猜测用户想做什么。
 
 3. 如果领到任务：
-   - 读取 `task.instructions`、`task.acceptance_criteria`、`task.workspace`。
+   - 读取 `task.instructions`、`task.acceptance_criteria`、`task.workspace`、`task.delivery`。
    - 只允许在 `workspace` 内修改文件，除非任务书明确要求其他路径。
    - 保存 `claim_token`，不要展示给用户，不要写入任何文件。
+   - 如果 `task.delivery.kind` 是 `video_frames`：运行 `node scripts/extract-video-frames.mjs --input <视频> --out <帧目录> --count <task.delivery.frame_count>`（需要 ffmpeg），提交抽帧图片、`frames.json` 和包含 `frame_count`、`frames[{index,timestamp_seconds,file}]` 的 `delivery_metadata`。禁止把原始视频作为 artifact 提交。
+   - 如果 `task.delivery.kind` 是 `images`：提交要求的图片 artifact。
+   - 原始视频 artifact 会被桥拒绝。
 
 4. 长任务每 10–20 分钟通过 `mcp_call` 汇报一次进度：
    ```json
@@ -52,11 +55,12 @@
        "claim_token": "<claim_token>",
        "summary": "一段话说明做了什么、产物在哪里",
        "result": "Markdown：改动文件、执行命令、验证结果",
-       "artifacts": [{ "name": "report.md", "path": "<真实存在的绝对路径>" }]
+       "artifacts": [{ "name": "report.md", "path": "<真实存在的绝对路径>" }],
+       "delivery_metadata": { "frame_count": 6, "frames": [{ "index": 1, "timestamp_seconds": 0.5, "file": "<抽帧图片绝对路径>" }] }
      }
    }
    ```
-   `artifacts` 必须是真实存在的文件绝对路径或 URL，不要编造。
+   `artifacts` 必须是真实存在的文件绝对路径或 URL，不要编造。`video_frames` 必须提供 `delivery_metadata`，且不得把原始视频放进 `artifacts`。
 
 6. 无法完成时通过 `mcp_call` 报错：
    ```json
