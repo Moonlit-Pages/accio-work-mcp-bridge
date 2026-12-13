@@ -1,0 +1,28 @@
+# Runtime data
+*.db
+*.db-wal
+*.db-shm
+.demo/
+
+# Logs
+*.log
+
+# Secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Dependencies (the project intentionally has none)
+node_modules/
+
+# Editors and OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# Test output
+coverage/
+.nyc_output/

@@ -1,0 +1,783 @@
+import fs from 'node:fs';
+
+import {
+  DEFAULT_LEASE_SECONDS,
+  MAX_LEASE_SECONDS,
+  MIN_LEASE_SECONDS,
+  SERVER_NAME,
+  STATUSES,
+  TERMINAL_STATUSES,
+  VERSION,
+  byteLength,
+  clampInt,
+  sleep,
+  toIso
+} from './config.js';
+import { fail } from './errors.js';
+
+const MAX_RESULT_BYTES = (() => {
+  const configured = Number(process.env.ACCIO_BRIDGE_MAX_RESULT_BYTES);
+  return Number.isFinite(configured) && configured > 0 ? Math.trunc(configured) : 8 * 1024 * 1024;
+})();
+const READY_STATUSES = new Set(['submitted', 'approved', 'rejected', 'failed', 'cancelled']);
+
+function asArgs(args) {
+  if (args === undefined || args === null) return {};
+  if (typeof args !== 'object' || Array.isArray(args)) {
+    fail('INVALID_ARGUMENT', 'Tool arguments must be a JSON object');
+  }
+  return args;
+}
+
+function readString(args, name, options = {}) {
+  const value = args[name];
+  if (value === undefined || value === null) {
+    if (options.required) fail('INVALID_ARGUMENT', `${name} is required`);
+    return options.default;
+  }
+  if (typeof value !== 'string') {
+    fail('INVALID_ARGUMENT', `${name} must be a string`);
+  }
+  const trimmed = options.trim === false ? value : value.trim();
+  if (options.required && trimmed === '') {
+    fail('INVALID_ARGUMENT', `${name} must not be empty`);
+  }
+  if (options.maxLength && trimmed.length > options.maxLength) {
+    fail('INVALID_ARGUMENT', `${name} is longer than ${options.maxLength} characters`);
+  }
+  return trimmed;
+}
+
+function readOptionalString(args, name, maxLength) {
+  return readString(args, name, { required: false, maxLength });
+}
+
+function readInteger(args, name, options = {}) {
+  const value = args[name];
+  if (value === undefined || value === null) return options.default;
+  const n = Number(value);
+  if (!Number.isFinite(n) || !Number.isInteger(n)) {
+    fail('INVALID_ARGUMENT', `${name} must be an integer`);
+  }
+  if (options.min !== undefined && n < options.min) {
+    fail('INVALID_ARGUMENT', `${name} must be >= ${options.min}`);
+  }
+  if (options.max !== undefined && n > options.max) {
+    fail('INVALID_ARGUMENT', `${name} must be <= ${options.max}`);
+  }
+  return n;
+}
+
+function readBoolean(args, name, defaultValue = false) {
+  const value = args[name];
+  if (value === undefined || value === null) return defaultValue;
+  if (typeof value !== 'boolean') fail('INVALID_ARGUMENT', `${name} must be a boolean`);
+  return value;
+}
+
+function readObject(args, name) {
+  const value = args[name];
+  if (value === undefined || value === null) return undefined;
+  if (typeof value !== 'object' || Array.isArray(value)) {
+    fail('INVALID_ARGUMENT', `${name} must be an object`);
+  }
+  return value;
+}
+
+function readArtifacts(args) {
+  const value = args.artifacts;
+  if (value === undefined || value === null) return [];
+  if (!Array.isArray(value)) fail('INVALID_ARGUMENT', 'artifacts must be an array');
+  return value.map((item, index) => {
+    if (typeof item === 'string') return { path: item };
+    if (!item || typeof item !== 'object' || Array.isArray(item)) {
+      fail('INVALID_ARGUMENT', `artifacts[${index}] must be a string or an object`);
+    }
+    return item;
+  });
+}
+
+function parseDueAt(value) {
+  if (value === undefined || value === null || value === '') return undefined;
+  if (typeof value !== 'string') fail('INVALID_ARGUMENT', 'due_at must be an ISO-8601 string');
+  const ms = Date.parse(value);
+  if (!Number.isFinite(ms)) fail('INVALID_ARGUMENT', 'due_at is not a valid ISO-8601 date');
+  return ms;
+}
+
+function resultSize(result, summary, artifacts) {
+  return byteLength(result) + byteLength(summary) + byteLength(artifacts);
+}
+
+function publicSummary(extra = {}) {
+  return {
+    ok: true,
+    bridge: SERVER_NAME,
+    version: VERSION,
+    ...extra
+  };
+}
+
+export function buildTools(store) {
+  const tools = [];
+
+  // ---------------------------------------------------------------------------
+  // Orchestrator tools (OpenCode / Codex)
+  // ---------------------------------------------------------------------------
+
+  tools.push({
+    name: 'accio_submit_task',
+    title: 'Submit task to Accio Work',
+    description:
+      'Create a task for the Accio Work worker in the shared local queue. Provide complete, self-contained instructions: the worker cannot see this conversation. Include the workspace path, expected output format and acceptance criteria. Returns a task_id used by all other calls.',
+    annotations: {
+      title: 'Submit task to Accio Work',
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: false,
+      openWorldHint: false
+    },
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        title: { type: 'string', minLength: 1, maxLength: 300, description: 'Short task title.' },
+        instructions: {
+          type: 'string',
+          minLength: 1,
+          description:
+            'Full task brief, including context, exact deliverable, constraints and what to verify. The worker sees only this text plus acceptance_criteria.'
+        },
+        acceptance_criteria: {
+          type: 'string',
+          description: 'Concrete, checkable criteria the independent reviewer will use.'
+        },
+        workspace: {
+          type: 'string',
+          description: 'Absolute path on this PC where the worker should operate.'
+        },
+        priority: {
+          type: 'integer',
+          minimum: 0,
+          maximum: 100,
+          default: 50,
+          description: 'Higher priority is claimed first.'
+        },
+        parent_id: {
+          type: 'string',
+          description: 'Parent task id when this is a follow-up or rework task.'
+        },
+        due_at: {
+          type: 'string',
+          description: 'Optional ISO-8601 deadline, for example 2026-12-31T18:00:00+08:00.'
+        },
+        metadata: {
+          type: 'object',
+          description: 'Small JSON object for trace ids, repo, branch or other labels.'
+        },
+        idempotency_key: {
+          type: 'string',
+          description: 'Optional unique key. Re-submitting with the same key returns the existing task.'
+        },
+        actor: {
+          type: 'string',
+          default: 'opencode',
+          description: 'Who is submitting the task.'
+        }
+      },
+      required: ['title', 'instructions']
+    },
+    handler(args) {
+      const input = asArgs(args);
+      const title = readString(input, 'title', { required: true, maxLength: 300 });
+      const instructions = readString(input, 'instructions', { required: true });
+      const acceptanceCriteria = readOptionalString(input, 'acceptance_criteria');
+      const workspace = readOptionalString(input, 'workspace');
+      const priority = readInteger(input, 'priority', { min: 0, max: 100, default: 50 });
+      const parentId = readOptionalString(input, 'parent_id');
+      const dueAt = parseDueAt(input.due_at);
+      const metadata = readObject(input, 'metadata');
+      const idempotencyKey = readOptionalString(input, 'idempotency_key', 200);
+      const actor = readOptionalString(input, 'actor') ?? 'opencode';
+
+      if (resultSize(instructions, acceptanceCriteria, metadata) > MAX_RESULT_BYTES) {
+        fail('PAYLOAD_TOO_LARGE', `Task brief exceeds ${MAX_RESULT_BYTES} bytes`);
+      }
+
+      const created = store.createTask({
+        title,
+        instructions,
+        acceptance_criteria: acceptanceCriteria,
+        workspace,
+        priority,
+        parent_id: parentId,
+        due_at: dueAt,
+        metadata,
+        idempotency_key: idempotencyKey,
+        actor
+      });
+
+      return publicSummary({
+        task_id: created.task.id,
+        status: created.task.status,
+        created: created.created,
+        deduplicated: created.deduplicated,
+        task: created.task,
+        next:
+          'The Accio Work worker will claim this task on its next scheduled run. Poll accio_get_status or accio_get_result.'
+      });
+    }
+  });
+
+  tools.push({
+    name: 'accio_get_status',
+    title: 'Get task status',
+    description:
+      'Read task state. With task_id: returns one task with progress, lease and review state. Without task_id: returns queue counts, active workers, pending tasks and tasks awaiting review. wait_seconds long-polls until the task changes.',
+    annotations: {
+      title: 'Get task status',
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false
+    },
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        task_id: { type: 'string', description: 'Task id. Omit for a queue summary.' },
+        status: {
+          description: 'Filter by one status or an array of statuses.',
+          anyOf: [
+            { type: 'string', enum: STATUSES },
+            { type: 'array', items: { type: 'string', enum: STATUSES } }
+          ]
+        },
+        worker: { type: 'string', description: 'Filter by claiming worker.' },
+        limit: { type: 'integer', minimum: 1, maximum: 100, default: 20 },
+        wait_seconds: {
+          type: 'integer',
+          minimum: 0,
+          maximum: 110,
+          default: 0,
+          description: 'Long-poll for up to this many seconds until the task changes.'
+        },
+        include_events: {
+          type: 'boolean',
+          default: false,
+          description: 'Include the event timeline for a single task.'
+        }
+      }
+    },
+    async handler(args) {
+      const input = asArgs(args);
+      const taskId = readOptionalString(input, 'task_id');
+      if (!taskId) {
+        const status = input.status;
+        const worker = readOptionalString(input, 'worker');
+        const limit = readInteger(input, 'limit', { min: 1, max: 100, default: 20 });
+        const filtered = status !== undefined || worker;
+        return publicSummary({
+          queue: store.summary(),
+          filter: {
+            status: status ?? null,
+            worker: worker ?? null
+          },
+          ...(filtered
+            ? { tasks: store.listTasks({ status, worker, limit }) }
+            : {})
+        });
+      }
+
+      const waitSeconds = clampInt(input.wait_seconds ?? 0, 0, 0, 110);
+      const includeEvents = readBoolean(input, 'include_events');
+      let task = store.getTask(taskId);
+      if (!task) fail('TASK_NOT_FOUND', `Task '${taskId}' does not exist`);
+
+      const initialUpdatedAt = task.timestamps.updated_at;
+      const deadline = Date.now() + waitSeconds * 1000;
+      while (waitSeconds > 0 && Date.now() < deadline) {
+        if (task.timestamps.updated_at !== initialUpdatedAt) break;
+        if (TERMINAL_STATUSES.includes(task.status) || task.status === 'submitted') break;
+        await sleep(750);
+        task = store.getTask(taskId);
+      }
+
+      return publicSummary({
+        task,
+        ...(includeEvents ? { events: store.getEvents(taskId, 50) } : {}),
+        waited: waitSeconds > 0
+      });
+    }
+  });
+
+  tools.push({
+    name: 'accio_get_result',
+    title: 'Get execution result',
+    description:
+      'Fetch the worker result (summary, markdown, artifacts, error) for a task. Optionally long-poll until the worker submits or the task reaches a terminal state. Use this before accio_review_task.',
+    annotations: {
+      title: 'Get execution result',
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false
+    },
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        task_id: { type: 'string', description: 'Task id.' },
+        wait_seconds: {
+          type: 'integer',
+          minimum: 0,
+          maximum: 110,
+          default: 0,
+          description: 'Wait up to this many seconds for a result.'
+        },
+        include_events: { type: 'boolean', default: false }
+      },
+      required: ['task_id']
+    },
+    async handler(args) {
+      const input = asArgs(args);
+      const taskId = readString(input, 'task_id', { required: true });
+      const waitSeconds = clampInt(input.wait_seconds ?? 0, 0, 0, 110);
+      const includeEvents = readBoolean(input, 'include_events');
+
+      let task = store.getTask(taskId);
+      if (!task) fail('TASK_NOT_FOUND', `Task '${taskId}' does not exist`);
+
+      const deadline = Date.now() + waitSeconds * 1000;
+      while (!READY_STATUSES.has(task.status) && Date.now() < deadline) {
+        await sleep(750);
+        task = store.getTask(taskId);
+      }
+
+      const ready = READY_STATUSES.has(task.status);
+      return publicSummary({
+        task_id: task.id,
+        status: task.status,
+        ready,
+        result_summary: task.result_summary,
+        result: task.result,
+        artifacts: task.artifacts,
+        error: task.error,
+        review: task.review,
+        timestamps: task.timestamps,
+        task,
+        ...(includeEvents ? { events: store.getEvents(taskId, 50) } : {}),
+        ...(ready
+          ? {}
+          : {
+              hint:
+                'No result yet. Check accio_get_status, or wait with a larger wait_seconds.'
+            })
+      });
+    }
+  });
+
+  tools.push({
+    name: 'accio_cancel_task',
+    title: 'Cancel task',
+    description:
+      'Request cancellation of a pending, claimed, running or submitted task. The worker sees the cancellation on its next status check. Approved, rejected, failed and already-cancelled tasks are left unchanged.',
+    annotations: {
+      title: 'Cancel task',
+      readOnlyHint: false,
+      destructiveHint: true,
+      idempotentHint: true,
+      openWorldHint: false
+    },
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        task_id: { type: 'string' },
+        reason: { type: 'string', description: 'Why the task is no longer needed.' },
+        actor: { type: 'string', default: 'opencode' }
+      },
+      required: ['task_id']
+    },
+    handler(args) {
+      const input = asArgs(args);
+      const result = store.cancelTask({
+        task_id: readString(input, 'task_id', { required: true }),
+        reason: readOptionalString(input, 'reason'),
+        actor: readOptionalString(input, 'actor') ?? 'opencode'
+      });
+      return publicSummary({ ...result, changed: result.changed });
+    }
+  });
+
+  tools.push({
+    name: 'accio_review_task',
+    title: 'Record independent review',
+    description:
+      'Record the orchestrator review after checking a submitted result against acceptance criteria. The reviewer must differ from the worker. Rejecting is a normal outcome: create a follow-up task with parent_id and the review findings. This tool is an extension beyond the core 8 tools.',
+    annotations: {
+      title: 'Record independent review',
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: false,
+      openWorldHint: false
+    },
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        task_id: { type: 'string' },
+        verdict: { type: 'string', enum: ['approved', 'rejected'] },
+        reviewer: {
+          type: 'string',
+          description: 'Reviewing agent identity, for example opencode. Must differ from claimed_by.'
+        },
+        comment: {
+          type: 'string',
+          description: 'Review notes. Required when rejecting; list concrete defects and expected fixes.'
+        },
+        checklist: {
+          type: 'object',
+          description: 'Optional structured checklist, for example {"tests":true,"docs":false}.'
+        }
+      },
+      required: ['task_id', 'verdict', 'reviewer']
+    },
+    handler(args) {
+      const input = asArgs(args);
+      const verdict = readString(input, 'verdict', { required: true });
+      const comment = readOptionalString(input, 'comment');
+      if (verdict === 'rejected' && (!comment || comment.trim() === '')) {
+        fail('INVALID_ARGUMENT', 'comment is required when verdict is rejected');
+      }
+      const result = store.reviewTask({
+        task_id: readString(input, 'task_id', { required: true }),
+        verdict,
+        reviewer: readString(input, 'reviewer', { required: true, maxLength: 120 }),
+        comment,
+        checklist: readObject(input, 'checklist')
+      });
+      return publicSummary({ ...result, task: result.task });
+    }
+  });
+
+  tools.push({
+    name: 'accio_list_tasks',
+    title: 'List tasks',
+    description:
+      'List tasks with filters. Useful for dashboards, auditing and finding follow-up chains. This tool is an extension beyond the core 8 tools.',
+    annotations: {
+      title: 'List tasks',
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false
+    },
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        status: {
+          anyOf: [
+            { type: 'string', enum: STATUSES },
+            { type: 'array', items: { type: 'string', enum: STATUSES } }
+          ]
+        },
+        worker: { type: 'string' },
+        parent_id: { type: 'string' },
+        limit: { type: 'integer', minimum: 1, maximum: 200, default: 20 },
+        offset: { type: 'integer', minimum: 0, default: 0 }
+      }
+    },
+    handler(args) {
+      const input = asArgs(args);
+      return publicSummary(
+        store.listTasks({
+          status: input.status,
+          worker: readOptionalString(input, 'worker'),
+          parent_id: readOptionalString(input, 'parent_id'),
+          limit: readInteger(input, 'limit', { min: 1, max: 200, default: 20 }),
+          offset: readInteger(input, 'offset', { min: 0, default: 0 })
+        })
+      );
+    }
+  });
+
+  // ---------------------------------------------------------------------------
+  // Worker tools (Accio Work)
+  // ---------------------------------------------------------------------------
+
+  tools.push({
+    name: 'accio_claim_task',
+    title: 'Claim a pending task',
+    description:
+      'Worker entry point. Atomically claim the highest-priority pending task (or a specific task_id). Returns the full task plus a claim_token and lease. If no task is pending, returns task=null: stop and wait for the next scheduled run. Never claim a second task while one is active.',
+    annotations: {
+      title: 'Claim a pending task',
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: false,
+      openWorldHint: false
+    },
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        worker: {
+          type: 'string',
+          description: 'Stable worker identity, for example accio-work or accio-work@DESKTOP.'
+        },
+        task_id: {
+          type: 'string',
+          description: 'Optional specific task id. Omit to take the best pending task.'
+        },
+        lease_seconds: {
+          type: 'integer',
+          minimum: MIN_LEASE_SECONDS,
+          maximum: MAX_LEASE_SECONDS,
+          default: DEFAULT_LEASE_SECONDS,
+          description: 'Lease duration. Expired leases return the task to the queue.'
+        }
+      },
+      required: ['worker']
+    },
+    handler(args) {
+      const input = asArgs(args);
+      const worker = readString(input, 'worker', { required: true, maxLength: 120 });
+      const leaseSeconds = readInteger(input, 'lease_seconds', {
+        min: MIN_LEASE_SECONDS,
+        max: MAX_LEASE_SECONDS,
+        default: DEFAULT_LEASE_SECONDS
+      });
+      const result = store.claimTask({
+        worker,
+        task_id: readOptionalString(input, 'task_id'),
+        lease_seconds: leaseSeconds
+      });
+      return publicSummary({
+        ...result,
+        worker,
+        instruction: result.task
+          ? 'Follow task.instructions. Renew with accio_report_progress, finish with accio_submit_result or accio_report_error. Keep claim_token private.'
+          : 'No pending task. Do not call other bridge tools; wait for the next scheduled run.'
+      });
+    }
+  });
+
+  tools.push({
+    name: 'accio_report_progress',
+    title: 'Report progress and renew lease',
+    description:
+      'Worker heartbeat. Record a progress message (and optional percent) and extend the lease. Call at least once every lease window while working. Requires the claim_token returned by accio_claim_task.',
+    annotations: {
+      title: 'Report progress and renew lease',
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: false,
+      openWorldHint: false
+    },
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        task_id: { type: 'string' },
+        claim_token: { type: 'string' },
+        message: { type: 'string', description: 'Short human-readable progress update.' },
+        percent: { type: 'integer', minimum: 0, maximum: 100 },
+        lease_seconds: {
+          type: 'integer',
+          minimum: MIN_LEASE_SECONDS,
+          maximum: MAX_LEASE_SECONDS,
+          default: 900,
+          description: 'Renew the lease by this many seconds.'
+        }
+      },
+      required: ['task_id', 'claim_token', 'message']
+    },
+    handler(args) {
+      const input = asArgs(args);
+      const result = store.reportProgress({
+        task_id: readString(input, 'task_id', { required: true }),
+        claim_token: readString(input, 'claim_token', { required: true }),
+        message: readString(input, 'message', { required: true, maxLength: 4000 }),
+        percent: input.percent === undefined ? undefined : readInteger(input, 'percent', { min: 0, max: 100 }),
+        lease_seconds: readInteger(input, 'lease_seconds', {
+          min: MIN_LEASE_SECONDS,
+          max: MAX_LEASE_SECONDS,
+          default: 900
+        })
+      });
+      return publicSummary(result);
+    }
+  });
+
+  tools.push({
+    name: 'accio_submit_result',
+    title: 'Submit execution result',
+    description:
+      'Worker completion. Submit the deliverable summary, optional markdown result and artifact paths/URLs, then release the task for independent review. Requires the claim_token. After this call the task status becomes submitted.',
+    annotations: {
+      title: 'Submit execution result',
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: false,
+      openWorldHint: false
+    },
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        task_id: { type: 'string' },
+        claim_token: { type: 'string' },
+        summary: {
+          type: 'string',
+          description: 'One-paragraph outcome with what changed and where the evidence is.'
+        },
+        result: {
+          type: 'string',
+          description: 'Full result as markdown: decisions, files changed, commands run, verification output.'
+        },
+        artifacts: {
+          type: 'array',
+          description:
+            'Files, URLs or structured outputs. Strings are treated as paths. Objects may contain name, path, url, description, bytes.',
+          items: {
+            anyOf: [
+              { type: 'string' },
+              {
+                type: 'object',
+                properties: {
+                  name: { type: 'string' },
+                  path: { type: 'string' },
+                  url: { type: 'string' },
+                  description: { type: 'string' },
+                  mime_type: { type: 'string' },
+                  bytes: { type: 'integer' }
+                }
+              }
+            ]
+          }
+        }
+      },
+      required: ['task_id', 'claim_token', 'summary']
+    },
+    handler(args) {
+      const input = asArgs(args);
+      const taskId = readString(input, 'task_id', { required: true });
+      const claimToken = readString(input, 'claim_token', { required: true });
+      const summary = readString(input, 'summary', { required: true, maxLength: 8000 });
+      const result = readOptionalString(input, 'result', MAX_RESULT_BYTES);
+      const artifacts = readArtifacts(input);
+
+      if (resultSize(result, summary, artifacts) > MAX_RESULT_BYTES) {
+        fail('PAYLOAD_TOO_LARGE', `Result exceeds ${MAX_RESULT_BYTES} bytes`);
+      }
+
+      const submitted = store.submitResult({
+        task_id: taskId,
+        claim_token: claimToken,
+        summary,
+        result,
+        artifacts
+      });
+
+      return publicSummary({
+        ...submitted,
+        task_id: taskId,
+        status: submitted.task.status,
+        review_status: submitted.task.review.status
+      });
+    }
+  });
+
+  tools.push({
+    name: 'accio_report_error',
+    title: 'Report execution error',
+    description:
+      'Worker failure path. Report a blocking error. retryable=true returns the task to the pending queue for another attempt; retryable=false marks it failed. Requires the claim_token.',
+    annotations: {
+      title: 'Report execution error',
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: false,
+      openWorldHint: false
+    },
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        task_id: { type: 'string' },
+        claim_token: { type: 'string' },
+        error: { type: 'string', description: 'What failed and what was attempted.' },
+        retryable: {
+          type: 'boolean',
+          default: false,
+          description: 'true puts the task back in the pending queue.'
+        },
+        details: {
+          type: 'object',
+          description: 'Optional structured diagnostics, for example exit codes or log paths.'
+        }
+      },
+      required: ['task_id', 'claim_token', 'error']
+    },
+    handler(args) {
+      const input = asArgs(args);
+      const error = readString(input, 'error', { required: true, maxLength: 8000 });
+      const details = readObject(input, 'details');
+      const result = store.reportError({
+        task_id: readString(input, 'task_id', { required: true }),
+        claim_token: readString(input, 'claim_token', { required: true }),
+        error: details ? `${error}\n\n${JSON.stringify(details)}` : error,
+        retryable: readBoolean(input, 'retryable')
+      });
+      return publicSummary({ ...result, task_id: result.task.id });
+    }
+  });
+
+  // ---------------------------------------------------------------------------
+  // Diagnostics
+  // ---------------------------------------------------------------------------
+
+  tools.push({
+    name: 'accio_health',
+    title: 'Bridge health check',
+    description:
+      'Return bridge version, database path and size, task counts and runtime information. Use it to verify that both OpenCode and Accio Work are connected to the same database.',
+    annotations: {
+      title: 'Bridge health check',
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false
+    },
+    inputSchema: { type: 'object', additionalProperties: false, properties: {} },
+    handler() {
+      const dbStat = (() => {
+        try {
+          return fs.statSync(store.dbPath);
+        } catch {
+          return null;
+        }
+      })();
+      return publicSummary({
+        status: 'ok',
+        db_path: store.dbPath,
+        db_size_bytes: dbStat ? Number(dbStat.size) : null,
+        counts: store.counts(),
+        pid: process.pid,
+        node: process.version,
+        platform: process.platform,
+        uptime_seconds: Math.round(process.uptime()),
+        server_time: toIso(Date.now()),
+        capabilities: {
+          long_poll_max_seconds: 110,
+          default_lease_seconds: DEFAULT_LEASE_SECONDS,
+          max_result_bytes: MAX_RESULT_BYTES
+        }
+      });
+    }
+  });
+
+  return tools;
+}

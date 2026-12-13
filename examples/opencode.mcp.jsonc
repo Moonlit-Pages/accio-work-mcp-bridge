@@ -1,0 +1,18 @@
+{
+  "mcp": {
+    "servers": {
+      "accio-work-bridge": {
+        "type": "local",
+        "command": [
+          "C:\\Program Files\\nodejs\\node.exe",
+          "C:\\Users\\you\\accio-work-bridge\\src\\server.js"
+        ],
+        "cwd": "C:\\Users\\you\\accio-work-bridge",
+        "enabled": true,
+        "environment": {
+          "ACCIO_BRIDGE_HOME": "C:\\Users\\you\\.accio-work-bridge"
+        }
+      }
+    }
+  }
+}

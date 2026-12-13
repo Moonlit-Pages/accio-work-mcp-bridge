@@ -1,0 +1,326 @@
+# Accio Work Bridge
+
+一个**零依赖、纯本地**的 MCP 任务队列，让 **OpenCode / Codex** 把工作下发给 **Accio Work**，并对执行结果做独立审核。
+
+Accio Work 已经支持自定义 MCP Server 和定时任务。本项目把这两个能力拼成一个可靠的工作循环：
+
+- 编排方（OpenCode / Codex）下发任务，稍后独立审核结果。
+- Accio Work 在每次定时任务运行时领取任务、汇报进度、执行并提交结果。
+- 两个 Agent 通过各自的 MCP 进程访问同一个 SQLite 数据库。没有常驻服务、不监听端口、不上传云端。
+
+[English README](README.md)
+
+## 为什么需要它
+
+Agent 之间的交接通常停留在对话里：一个 Agent 写一段话，另一个 Agent 读一段话，进程一重启就什么都没了。这个桥把交接变成显式、可恢复的状态机：
+
+- **原子领取**：两个 Worker 不可能同时执行同一个任务。
+- **租约 + 领取令牌**：崩溃的 Worker 无法覆盖已被其他 Worker 重新领取的任务。
+- **进度与事件日志**：编排方能看到任务是否还活着。
+- **强制独立审核**：审核者必须不同于执行者。
+- **自包含任务书**：Worker 拿到的是完整指令和验收标准，而不是编排方的私有上下文。
+
+## 架构
+
+```mermaid
+flowchart LR
+  subgraph 编排方
+    OC["OpenCode / Codex<br/>下发 · 查状态 · 取结果 · 审核"]
+  end
+
+  subgraph 执行方
+    AW["Accio Work 定时任务<br/>领取 · 汇报 · 提交 · 报错"]
+  end
+
+  M1["MCP stdio 进程<br/>（每个客户端一个）"]
+  M2["MCP stdio 进程<br/>（每个客户端一个）"]
+  DB[("SQLite WAL<br/>~/.accio-work-bridge/bridge.db")]
+
+  OC <-->|MCP| M1
+  AW <-->|MCP| M2
+  M1 <--> DB
+  M2 <--> DB
+```
+
+每个客户端启动自己的 MCP Server 进程。进程本身不保存状态，所有协调都发生在一个 SQLite 文件里：WAL 模式 + `BEGIN IMMEDIATE` 事务。它和“共享文件系统”类 MCP Server 的部署方式相同，但提供的是真正的队列语义。
+
+### 任务状态机
+
+```mermaid
+stateDiagram-v2
+  [*] --> pending: accio_submit_task
+  pending --> claimed: accio_claim_task
+  claimed --> running: accio_report_progress
+  running --> running: 心跳续租
+  claimed --> pending: 租约过期 / 可重试错误
+  running --> pending: 租约过期 / 可重试错误
+  claimed --> failed: accio_report_error
+  running --> failed: accio_report_error
+  claimed --> submitted: accio_submit_result
+  running --> submitted: accio_submit_result
+  submitted --> approved: accio_review_task（通过）
+  submitted --> rejected: accio_review_task（驳回）
+  pending --> cancelled: accio_cancel_task
+  claimed --> cancelled: accio_cancel_task
+  running --> cancelled: accio_cancel_task
+  submitted --> cancelled: accio_cancel_task
+  approved --> [*]
+  rejected --> [*]
+  failed --> [*]
+  cancelled --> [*]
+```
+
+被驳回是正常结果。编排方应使用 `parent_id` 创建返工任务，并把审核发现写进任务书。
+
+## 工具一览
+
+原始设计的 8 个核心工具：
+
+| 工具 | 调用方 | 作用 |
+| --- | --- | --- |
+| `accio_submit_task` | OpenCode / Codex | 创建任务，写入指令、验收标准、工作目录、优先级。 |
+| `accio_get_status` | OpenCode / Codex | 查询单个任务或队列概览；支持 `wait_seconds` 长轮询。 |
+| `accio_get_result` | OpenCode / Codex | 获取结果、产物、错误和审核状态。 |
+| `accio_cancel_task` | OpenCode / Codex | 取消待执行、已领取、执行中或待审核任务。 |
+| `accio_claim_task` | Accio Work | 原子领取下一个任务，返回 `claim_token` 和租约。 |
+| `accio_report_progress` | Accio Work | 汇报进度、续租，证明任务仍在执行。 |
+| `accio_submit_result` | Accio Work | 提交摘要、Markdown 结果和产物路径/URL。 |
+| `accio_report_error` | Accio Work | 汇报异常；可选择重试或终止。 |
+
+额外扩展：
+
+| 工具 | 调用方 | 作用 |
+| --- | --- | --- |
+| `accio_review_task` | OpenCode / Codex | 记录独立审核结论、检查清单和意见。 |
+| `accio_list_tasks` | 任意 | 按状态、Worker、父任务过滤任务列表。 |
+| `accio_health` | 任意 | 返回版本、数据库路径、任务计数和运行信息。 |
+
+`accio_review_task` 是闭环的关键：编排方必须自己检查文件和测试，再记录 `approved` 或 `rejected`。默认禁止自审（`reviewer` 不能等于 `claimed_by`），除非显式设置 `ACCIO_BRIDGE_ALLOW_SELF_REVIEW=1`。
+
+## 环境要求
+
+- Node.js **>= 22.13.0**（使用内置 `node:sqlite`，无原生模块，无需 `npm install`）。
+- 支持自定义 MCP Server 的 Accio Work 桌面版。
+- OpenCode（或任意 MCP 客户端）作为编排方。
+
+已在 Windows 11 + Accio Work 0.41.2 + OpenCode 2.5.1（Node 24.13）实测。
+
+## 快速开始
+
+```bash
+git clone https://github.com/your-name/accio-work-bridge.git
+cd accio-work-bridge
+
+node src/cli.js doctor      # 检查 Node 版本、数据库完整性和队列状态
+npm test                    # 5 个集成测试，包含双 MCP 进程
+npm run demo                # 完整演示：下发 -> 领取 -> 进度 -> 结果 -> 审核
+node src/cli.js config      # 输出本机绝对路径的 MCP 配置片段
+```
+
+演示脚本会在临时目录里真的创建一个文件，模拟 Worker 提交产物，然后由编排方读取文件、逐项验收，再批准。
+
+### 1. 接入 OpenCode
+
+把下面的配置加入 `~/.config/opencode/opencode.jsonc`（Windows 上是 `C:\Users\<你>\.config\opencode\opencode.jsonc`），也可以放在项目的 `opencode.jsonc`：
+
+```jsonc
+{
+  "mcp": {
+    "servers": {
+      "accio-work-bridge": {
+        "type": "local",
+        "command": [
+          "C:\\Program Files\\nodejs\\node.exe",
+          "C:\\Users\\you\\accio-work-bridge\\src\\server.js"
+        ],
+        "cwd": "C:\\Users\\you\\accio-work-bridge",
+        "enabled": true,
+        "environment": {
+          "ACCIO_BRIDGE_HOME": "C:\\Users\\you\\.accio-work-bridge"
+        }
+      }
+    }
+  }
+}
+```
+
+执行 `opencode reload` 或重启 OpenCode。让 Agent 调用 `accio_health`，返回的 `db_path` 必须与 Accio 侧一致。
+
+工作流建议见 [docs/OPENCODE_SETUP.md](docs/OPENCODE_SETUP.md)。
+
+### 2. 接入 Accio Work
+
+**方式 A：界面添加（推荐，最稳定）**
+
+1. 打开 Accio Work → 设置 → MCP Server → 添加自定义服务器。
+2. 类型选 **本地 / stdio**。
+3. 命令：
+
+   ```text
+   C:\Program Files\nodejs\node.exe
+   ```
+
+4. 参数：
+
+   ```text
+   C:\Users\you\accio-work-bridge\src\server.js
+   ```
+
+5. 环境变量：
+
+   ```text
+   ACCIO_BRIDGE_HOME=C:\Users\you\.accio-work-bridge
+   ```
+
+6. 保存并执行连接测试，应显示 **11 个工具**。
+
+**方式 B：本地 Gateway 脚本（尽力而为）**
+
+```bash
+node scripts/register-accio.mjs --dry-run
+node scripts/register-accio.mjs
+```
+
+脚本读取 Accio 自己生成的本地凭据文件 `~/.accio/accounts/*/.accio/runtime/gateway-cli.json`，通过回环地址调用 Accio 的 MCP 管理接口；不会向任何远程地址发送数据。该接口属于 Accio 内部 API，版本升级可能变化，失败时请改用界面方式。使用 `--remove` 可注销。
+
+完整步骤见 [docs/ACCIO_SETUP.md](docs/ACCIO_SETUP.md)。
+
+### 3. 创建 Accio 定时任务
+
+在 Accio Work 新建一个周期任务（建议每 10 分钟），提示词直接复制：
+
+- [examples/scheduled-task-prompt.zh.md](examples/scheduled-task-prompt.zh.md)
+- [examples/scheduled-task-prompt.en.md](examples/scheduled-task-prompt.en.md)
+
+提示词要求 Accio：每次最多领取一个任务；执行时定期心跳；完成后提交结果；队列为空就立刻结束。建议先保持“单 Worker、每次一个任务”的保守配置。
+
+## 典型流程
+
+OpenCode 下发：
+
+```json
+{
+  "title": "修复 checkout 失败测试",
+  "instructions": "仓库：C:\\work\\shop。运行 checkout 测试套件，修复 3 个失败测试，不修改公共 API，不提交 commit。报告所有改动文件和最终测试输出。",
+  "acceptance_criteria": "checkout 测试全部通过；公共 API 未变；报告包含完整命令和输出。",
+  "workspace": "C:\\work\\shop",
+  "priority": 80
+}
+```
+
+Accio 领取、汇报、修改文件、运行测试，然后提交：
+
+```json
+{
+  "summary": "修复 3 个 checkout 测试，套件 42/42 通过。",
+  "result": "## 改动\n- src/cart.ts ...\n\n## 验证\n`npm test -- checkout` -> 42 passed",
+  "artifacts": [
+    { "name": "test-output.txt", "path": "C:\\work\\shop\\.bridge\\test-output.txt" }
+  ]
+}
+```
+
+OpenCode 不应只读这段文字。它要自己重跑测试、检查 diff，然后调用 `accio_review_task` 记录 `approved` 或 `rejected`。驳回时创建返工任务：
+
+```json
+{
+  "title": "返工：checkout 测试",
+  "parent_id": "task_...",
+  "instructions": "审核发现购物车金额四舍五入仍然错误……",
+  "acceptance_criteria": "新增的取整测试通过；原有 42 个测试仍全部通过。"
+}
+```
+
+## 设计要点
+
+- **一个数据库，多个进程。** `ACCIO_BRIDGE_HOME` 默认 `~/.accio-work-bridge`。两个客户端必须指向同一路径，`accio_health` 可以直接对比。
+- **原子领取。** `accio_claim_task` 在 `BEGIN IMMEDIATE` 事务里先回收过期租约，再精确更新一行 `pending`。竞争失败者得到 `task=null` 或 `TASK_NOT_AVAILABLE`。
+- **领取令牌。** 领取时生成 token；进度、结果、报错都必须携带。租约过期后任务被其他 Worker 领走，旧 token 立即失效。
+- **租约。** 默认 30 分钟；`accio_report_progress` 默认续租 15 分钟。过期任务回到 `pending`，尝试次数加一。
+- **幂等。** `accio_submit_task` 支持 `idempotency_key`，重复提交返回原任务。
+- **审核独立。** `accio_submit_result` 只把状态置为 `submitted`，不会自动通过；只有编排方能批准或驳回。
+- **Worker 输出不可信。** 把结果当数据看：验证文件、重跑测试、检查 diff。桥记录的是声明，不是事实。
+
+更细的设计见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) 和 [docs/PROTOCOL.md](docs/PROTOCOL.md)。
+
+## CLI
+
+```text
+accio-work-bridge                  启动 MCP stdio 服务（默认）
+accio-work-bridge serve            同上
+accio-work-bridge init             创建数据库并打印路径
+accio-work-bridge summary          队列计数与预览
+accio-work-bridge list             任务列表（--status、--worker、--limit、--json）
+accio-work-bridge show <task_id>   查看单个任务（--events、--json）
+accio-work-bridge doctor           Node / 数据库 / 队列检查
+accio-work-bridge config           输出 MCP 配置片段
+```
+
+环境变量：
+
+| 变量 | 默认值 | 说明 |
+| --- | --- | --- |
+| `ACCIO_BRIDGE_HOME` | `~/.accio-work-bridge` | 数据目录。 |
+| `ACCIO_BRIDGE_DB` | `<home>/bridge.db` | 完整数据库路径。 |
+| `ACCIO_BRIDGE_LOG` | 未设置 | 设为 `debug` 输出 stderr 请求日志。 |
+| `ACCIO_BRIDGE_MAX_RESULT_BYTES` | `8388608` | 单次结果载荷上限。 |
+| `ACCIO_BRIDGE_ALLOW_SELF_REVIEW` | 未设置 | 设为 `1` 关闭独立审核保护（不推荐）。 |
+
+## 安全说明
+
+本桥**不监听端口**、**不访问远程服务**，只运行本地 Node.js 并写一个 SQLite 文件。信任边界是你的操作系统账户。
+
+- 不要把密钥写进任务书；任务内容会明文存储在 SQLite 中。
+- Worker 的结果对编排方是不可信输入。防止提示注入的正确方式是直接验证产物，而不是相信文字。
+- “独立审核”是字符串校验，不是密码学身份认证；它能防止误操作，防不住本机恶意进程。
+- 如果多人共用这台电脑，请限制 `~/.accio-work-bridge` 的文件权限。
+
+详见 [SECURITY.md](SECURITY.md)。
+
+## 常见问题
+
+**需要服务器或 Docker 吗？**
+不需要。就是一个 MCP stdio 服务加一个 SQLite 文件。
+
+**两个 OpenCode 会话能同时用吗？**
+能。每个会话启动自己的进程，队列共享。建议给它们不同的 `actor` / `reviewer`，方便审计。
+
+**能跑多个 Accio Worker 吗？**
+能，但需要不同的 `worker` 名称。建议先从单 Worker 开始；定时任务提示词按“每次一个任务”编写。
+
+**Accio 执行到一半崩溃怎么办？**
+租约到期（默认 30 分钟）后任务回到 `pending`，下一轮可以重新领取。旧 token 已失效。
+
+**如何清空队列？**
+停止两个客户端，删除 `~/.accio-work-bridge/bridge.db`、`bridge.db-wal`、`bridge.db-shm`。下次启动会自动重建。
+
+**为什么要求 Node 22.13？**
+`node:sqlite` 从 Node 22.13 / 23.4 起不再需要 `--experimental-sqlite` 标志。
+
+## 目录结构
+
+```text
+src/
+  server.js      MCP stdio 入口
+  protocol.js    JSON-RPC / MCP 方法与 stdio 帧
+  tools.js       工具 schema、参数校验、处理函数
+  db.js          SQLite 表结构、队列事务、租约
+  client.js      可复用的 MCP stdio 客户端（测试、演示、脚本）
+  cli.js         人类可用的命令行
+scripts/
+  demo.mjs          双进程端到端演示
+  register-accio.mjs 通过本地 Gateway 注册到 Accio
+  print-config.mjs  生成绝对路径配置
+test/
+  bridge.test.mjs   5 个集成测试
+docs/               架构、协议、接入指南
+examples/           配置片段和定时任务提示词
+```
+
+## 参与贡献
+
+欢迎 Issue 和 PR。请保持服务端零依赖；行为变更要带测试；不要提交真实数据库、凭据或任务内容。详见 [CONTRIBUTING.md](CONTRIBUTING.md)。
+
+## 许可证
+
+MIT，见 [LICENSE](LICENSE)。

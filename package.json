@@ -1,0 +1,43 @@
+{
+  "name": "accio-work-bridge",
+  "version": "1.0.0",
+  "description": "A local MCP task bridge between Accio Work (worker) and OpenCode / Codex (orchestrator).",
+  "type": "module",
+  "bin": {
+    "accio-work-bridge": "src/cli.js"
+  },
+  "main": "src/server.js",
+  "engines": {
+    "node": ">=22.13.0"
+  },
+  "scripts": {
+    "start": "node src/server.js",
+    "test": "node --disable-warning=ExperimentalWarning --test test/bridge.test.mjs",
+    "demo": "node scripts/demo.mjs",
+    "doctor": "node src/cli.js doctor",
+    "config": "node scripts/print-config.mjs"
+  },
+  "files": [
+    "src",
+    "docs",
+    "examples",
+    "scripts",
+    "README.md",
+    "README.zh-CN.md",
+    "CHANGELOG.md",
+    "SECURITY.md",
+    "CONTRIBUTING.md",
+    "LICENSE"
+  ],
+  "keywords": [
+    "mcp",
+    "model-context-protocol",
+    "accio",
+    "opencode",
+    "codex",
+    "agent",
+    "task-queue",
+    "orchestration"
+  ],
+  "license": "MIT"
+}

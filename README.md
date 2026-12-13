@@ -1,0 +1,326 @@
+# Accio Work Bridge
+
+A local, zero-dependency MCP task queue that lets **OpenCode / Codex** delegate work to **Accio Work** — and independently review what comes back.
+
+Accio Work can connect custom MCP servers and run scheduled tasks. This project uses those two features as a durable worker loop:
+
+- The orchestrator (OpenCode / Codex) submits a task and later audits the result.
+- Accio Work claims the task on its next scheduled run, reports progress, executes it, and submits the result.
+- Both agents talk to the same SQLite database through separate MCP server processes. No daemon, no open port, no cloud service.
+
+[中文说明](README.zh-CN.md)
+
+## Why
+
+Agent hand-off is usually chat-shaped: one agent writes a paragraph, another agent reads it, and nothing survives a restart. This bridge makes the hand-off explicit and durable:
+
+- **Atomic claims** — two workers cannot execute the same task.
+- **Leases + claim tokens** — a crashed worker cannot overwrite a task that was reclaimed by someone else.
+- **Progress and event log** — the orchestrator can see that work is alive.
+- **Independent review is enforced** — the reviewer must differ from the worker.
+- **Self-contained briefs** — the worker gets instructions and acceptance criteria, not the orchestrator's private context.
+
+## Architecture
+
+```mermaid
+flowchart LR
+  subgraph Orchestrator
+    OC["OpenCode / Codex<br/>submit · status · result · review"]
+  end
+
+  subgraph Worker
+    AW["Accio Work scheduled run<br/>claim · progress · result · error"]
+  end
+
+  M1["MCP stdio process<br/>(one per client)"]
+  M2["MCP stdio process<br/>(one per client)"]
+  DB[("SQLite WAL<br/>~/.accio-work-bridge/bridge.db")]
+
+  OC <-->|MCP| M1
+  AW <-->|MCP| M2
+  M1 <--> DB
+  M2 <--> DB
+```
+
+Each client launches its own MCP server process. The processes are stateless; all coordination happens in one SQLite file using `BEGIN IMMEDIATE` transactions and WAL mode. This is the same pattern as a shared filesystem MCP server, but with a real queue.
+
+### Task lifecycle
+
+```mermaid
+stateDiagram-v2
+  [*] --> pending: accio_submit_task
+  pending --> claimed: accio_claim_task
+  claimed --> running: accio_report_progress
+  running --> running: heartbeat
+  claimed --> pending: lease expired / retryable error
+  running --> pending: lease expired / retryable error
+  running --> failed: accio_report_error
+  claimed --> failed: accio_report_error
+  claimed --> submitted: accio_submit_result
+  running --> submitted: accio_submit_result
+  submitted --> approved: accio_review_task (verdict=approved)
+  submitted --> rejected: accio_review_task (verdict=rejected)
+  pending --> cancelled: accio_cancel_task
+  claimed --> cancelled: accio_cancel_task
+  running --> cancelled: accio_cancel_task
+  submitted --> cancelled: accio_cancel_task
+  approved --> [*]
+  rejected --> [*]
+  failed --> [*]
+  cancelled --> [*]
+```
+
+A rejected result is a normal outcome. Submit a follow-up task with `parent_id` set and the review findings in the brief.
+
+## Tools
+
+Core 8 tools from the original design:
+
+| Tool | Caller | Purpose |
+| --- | --- | --- |
+| `accio_submit_task` | OpenCode / Codex | Create a task with instructions, acceptance criteria, workspace and priority. |
+| `accio_get_status` | OpenCode / Codex | Read one task, or the queue summary. Long-poll with `wait_seconds`. |
+| `accio_get_result` | OpenCode / Codex | Fetch the result, artifacts, error and review state. |
+| `accio_cancel_task` | OpenCode / Codex | Cancel a pending, claimed, running or submitted task. |
+| `accio_claim_task` | Accio Work | Atomically claim the next pending task. Returns `claim_token` + lease. |
+| `accio_report_progress` | Accio Work | Heartbeat, progress message, optional percent, lease renewal. |
+| `accio_submit_result` | Accio Work | Submit summary, markdown result and artifact paths/URLs. |
+| `accio_report_error` | Accio Work | Report a blocking error; retryable or terminal. |
+
+Extensions:
+
+| Tool | Caller | Purpose |
+| --- | --- | --- |
+| `accio_review_task` | OpenCode / Codex | Record an independent verdict with checklist and comment. |
+| `accio_list_tasks` | Any | Filtered task list for dashboards and follow-up chains. |
+| `accio_health` | Any | Version, DB path, counts and runtime checks. |
+
+`accio_review_task` is what closes the loop: the orchestrator must inspect artifacts itself and then record `approved` or `rejected`. Self-review is rejected unless `ACCIO_BRIDGE_ALLOW_SELF_REVIEW=1` is set.
+
+## Requirements
+
+- Node.js **>= 22.13.0** (uses the built-in `node:sqlite`; no native modules, no `npm install`).
+- Accio Work desktop with custom MCP server support.
+- OpenCode (or any MCP client) for the orchestrator role.
+
+Tested on Windows 11 with Accio Work 0.41.2 and OpenCode 2.5.1 (Node 24.13).
+
+## Quick start
+
+```bash
+git clone https://github.com/your-name/accio-work-bridge.git
+cd accio-work-bridge
+
+node src/cli.js doctor      # Node version, DB integrity, queue health
+npm test                    # 5 integration tests, including two MCP processes
+npm run demo                # full submit -> claim -> progress -> result -> review
+node src/cli.js config      # absolute-path config snippets for this machine
+```
+
+The demo prints a timeline and verifies the artifact independently before approving it.
+
+### 1. Connect OpenCode
+
+Add this to `~/.config/opencode/opencode.jsonc` (or a project-level `opencode.jsonc`). On Windows the path is `C:\Users\<you>\.config\opencode\opencode.jsonc`.
+
+```jsonc
+{
+  "mcp": {
+    "servers": {
+      "accio-work-bridge": {
+        "type": "local",
+        "command": [
+          "C:\\Program Files\\nodejs\\node.exe",
+          "C:\\Users\\you\\accio-work-bridge\\src\\server.js"
+        ],
+        "cwd": "C:\\Users\\you\\accio-work-bridge",
+        "enabled": true,
+        "environment": {
+          "ACCIO_BRIDGE_HOME": "C:\\Users\\you\\.accio-work-bridge"
+        }
+      }
+    }
+  }
+}
+```
+
+Reload OpenCode (`opencode reload`) or restart it. Ask the agent to call `accio_health`; the reported `db_path` must match Accio's.
+
+See [docs/OPENCODE_SETUP.md](docs/OPENCODE_SETUP.md) for workflow guidance and an `AGENTS.md` snippet.
+
+### 2. Connect Accio Work
+
+**Option A — UI (recommended, stable):**
+
+1. Open Accio Work → Settings → MCP servers → Add custom server.
+2. Type: **local / stdio**.
+3. Command:
+
+   ```text
+   C:\Program Files\nodejs\node.exe
+   ```
+
+4. Arguments:
+
+   ```text
+   C:\Users\you\accio-work-bridge\src\server.js
+   ```
+
+5. Environment:
+
+   ```text
+   ACCIO_BRIDGE_HOME=C:\Users\you\.accio-work-bridge
+   ```
+
+6. Save and run the built-in connection test. It should report **11 tools**.
+
+**Option B — local gateway script (best effort):**
+
+```bash
+node scripts/register-accio.mjs --dry-run
+node scripts/register-accio.mjs
+```
+
+The script reads Accio's own loopback credential file (`~/.accio/accounts/*/.accio/runtime/gateway-cli.json`) and calls Accio's local MCP management API. Nothing leaves the machine. This is an internal API and may change between Accio releases; the UI path is the supported fallback. Use `--remove` to unregister.
+
+Full walkthrough: [docs/ACCIO_SETUP.md](docs/ACCIO_SETUP.md).
+
+### 3. Create the scheduled worker task
+
+In Accio Work, create a recurring task (for example every 10 minutes) with the prompt from:
+
+- [examples/scheduled-task-prompt.zh.md](examples/scheduled-task-prompt.zh.md)
+- [examples/scheduled-task-prompt.en.md](examples/scheduled-task-prompt.en.md)
+
+The prompt tells Accio to claim at most one task, execute it, heartbeat, submit a result, and do nothing when the queue is empty. Keep “one active task per run”; the bridge is deliberately conservative about concurrency.
+
+## Example workflow
+
+OpenCode submits:
+
+```json
+{
+  "title": "Fix failing checkout tests",
+  "instructions": "Repo: C:\\work\\shop. Run the checkout test suite, fix the three failing tests without changing public APIs. Do not commit. Report every changed file and the final test output.",
+  "acceptance_criteria": "All checkout tests pass; no public API changes; report includes exact commands and output.",
+  "workspace": "C:\\work\\shop",
+  "priority": 80
+}
+```
+
+Accio claims it, reports progress, edits files, runs tests, and submits:
+
+```json
+{
+  "summary": "Fixed 3 checkout tests; suite passes 42/42.",
+  "result": "## Changes\n- src/cart.ts ...\n\n## Verification\n`npm test -- checkout` -> 42 passed",
+  "artifacts": [
+    { "name": "test-output.txt", "path": "C:\\work\\shop\\.bridge\\test-output.txt" }
+  ]
+}
+```
+
+OpenCode then re-runs the tests itself (not just reading the claim), checks the diff, and calls `accio_review_task` with `approved` or `rejected`. A rejection should produce a follow-up task:
+
+```json
+{
+  "title": "Rework: checkout tests",
+  "parent_id": "task_...",
+  "instructions": "Review found that cart totals still round incorrectly ...",
+  "acceptance_criteria": "New rounding test passes; existing 42 tests still pass."
+}
+```
+
+## Design notes
+
+- **One DB, many processes.** `ACCIO_BRIDGE_HOME` defaults to `~/.accio-work-bridge`. Both clients must resolve the same path. `accio_health` makes mismatches obvious.
+- **Atomic claim.** `accio_claim_task` runs `BEGIN IMMEDIATE`, reclaims expired leases, then updates exactly one `pending` row. The loser gets `task=null` or `TASK_NOT_AVAILABLE`.
+- **Claim tokens.** A token is generated on claim and required for progress, result and error. If a lease expires and another worker claims the task, the old token is invalid.
+- **Leases.** Default 30 minutes. `accio_report_progress` renews the lease (default 15 minutes). Expired tasks return to `pending` and their attempt count increases.
+- **Idempotency.** `accio_submit_task` accepts `idempotency_key`; retries return the original task instead of duplicating it.
+- **Review is a separate step.** `accio_submit_result` sets `submitted`, not `approved`. Only the orchestrator can approve or reject.
+- **Untrusted worker output.** Treat the result as data. Verify files, rerun tests, check diffs. The bridge records claims, not truth.
+
+More: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and [docs/PROTOCOL.md](docs/PROTOCOL.md).
+
+## CLI
+
+```text
+accio-work-bridge                  Start the MCP stdio server (default)
+accio-work-bridge serve            Same
+accio-work-bridge init             Create the database and print paths
+accio-work-bridge summary          Queue counts and previews
+accio-work-bridge list             List tasks (--status, --worker, --limit, --json)
+accio-work-bridge show <task_id>   Show one task (--events, --json)
+accio-work-bridge doctor           Node/database/queue checks
+accio-work-bridge config           Print MCP config snippets
+```
+
+Environment:
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `ACCIO_BRIDGE_HOME` | `~/.accio-work-bridge` | Data directory. |
+| `ACCIO_BRIDGE_DB` | `<home>/bridge.db` | Full database path. |
+| `ACCIO_BRIDGE_LOG` | unset | `debug` for stderr request logging. |
+| `ACCIO_BRIDGE_MAX_RESULT_BYTES` | `8388608` | Maximum result payload. |
+| `ACCIO_BRIDGE_ALLOW_SELF_REVIEW` | unset | `1` disables the independent-review guard (not recommended). |
+
+## Security
+
+This bridge listens on **no port** and talks to **no remote service**. It executes local Node.js and writes one SQLite file. The trust boundary is your user account.
+
+- Do not put credentials in task briefs; they are stored in plaintext in SQLite.
+- Worker output is untrusted input to the orchestrator. Guard against prompt injection by verifying artifacts directly.
+- Reviewer independence is a string check, not cryptographic identity. It stops accidents, not a malicious local process.
+- Restrict file permissions on `~/.accio-work-bridge` if other users share the machine.
+
+See [SECURITY.md](SECURITY.md).
+
+## FAQ
+
+**Does this need a server or Docker?**
+No. It is an MCP stdio server plus a SQLite file.
+
+**Can two OpenCode sessions use it?**
+Yes. Each launches its own process; the queue is shared. Give them distinct `actor` / `reviewer` names if you want clean audit trails.
+
+**Can I run multiple Accio workers?**
+Yes, with unique `worker` names. Start with one. The scheduled prompt is written for one task per run.
+
+**What happens if Accio crashes mid-task?**
+The lease expires (default 30 minutes), the task returns to `pending`, and the next run can claim it. The old claim token is invalid.
+
+**How do I reset the queue?**
+Stop both clients, delete `~/.accio-work-bridge/bridge.db`, `bridge.db-wal` and `bridge.db-shm`. They are recreated on next start.
+
+**Why Node 22.13?**
+`node:sqlite` is unflagged from Node 22.13 / 23.4. Older versions require `--experimental-sqlite`.
+
+## Project layout
+
+```text
+src/
+  server.js      MCP stdio entry point
+  protocol.js    JSON-RPC / MCP methods and stdio framing
+  tools.js       Tool schemas, validation and handlers
+  db.js          SQLite schema, queue transactions, leases
+  client.js      Reusable MCP stdio client (tests, demo, scripts)
+  cli.js         Human-facing CLI
+scripts/
+  demo.mjs          Two-process end-to-end demo
+  register-accio.mjs Local Accio gateway registration
+  print-config.mjs  Absolute-path config generator
+test/
+  bridge.test.mjs   5 integration tests
+docs/               Architecture, protocol, setup guides
+examples/           Config snippets and scheduled-task prompts
+```
+
+## Contributing
+
+Issues and pull requests are welcome. Keep the server dependency-free, add a test for behavior changes, and never commit a real database, credential or task payload. See [CONTRIBUTING.md](CONTRIBUTING.md).
+
+## License
+
+MIT. See [LICENSE](LICENSE).

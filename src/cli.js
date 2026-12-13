@@ -1,0 +1,259 @@
+#!/usr/bin/env node
+
+import fs from 'node:fs';
+
+import { VERSION, resolveBridgeHome, resolveDbPath } from './config.js';
+
+// Keep CLI output clean; node:sqlite still marks itself experimental.
+const originalEmit = process.emit;
+process.emit = function filteredEmit(name, value, ...rest) {
+  if (
+    name === 'warning' &&
+    value?.name === 'ExperimentalWarning' &&
+    /SQLite/i.test(String(value?.message ?? ''))
+  ) {
+    return false;
+  }
+  return originalEmit.call(this, name, value, ...rest);
+};
+
+const [, , rawCommand = 'serve', ...rawArgs] = process.argv;
+
+function parseFlags(args) {
+  const flags = {};
+  const positional = [];
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index];
+    if (arg.startsWith('--')) {
+      const [key, inline] = arg.slice(2).split('=', 2);
+      if (inline !== undefined) {
+        flags[key] = inline;
+      } else if (args[index + 1] && !args[index + 1].startsWith('--')) {
+        flags[key] = args[index + 1];
+        index += 1;
+      } else {
+        flags[key] = true;
+      }
+    } else {
+      positional.push(arg);
+    }
+  }
+  return { flags, positional };
+}
+
+function printHelp() {
+  const text = `accio-work-bridge ${VERSION}
+
+Usage:
+  accio-work-bridge                  Start the MCP stdio server (default).
+  accio-work-bridge serve            Start the MCP stdio server.
+  accio-work-bridge init             Create the database and print paths.
+  accio-work-bridge summary          Print queue counts and previews.
+  accio-work-bridge list             List tasks. Options: --status, --worker, --limit, --offset, --json
+  accio-work-bridge show <task_id>   Show one task. Options: --events, --json
+  accio-work-bridge doctor           Check Node, database integrity and queue health.
+  accio-work-bridge config           Print MCP config snippets for this machine.
+  accio-work-bridge --version        Print version.
+  accio-work-bridge --help           Show this help.
+
+Environment:
+  ACCIO_BRIDGE_HOME   Data directory (default: ~/.accio-work-bridge)
+  ACCIO_BRIDGE_DB     Full database path (default: <home>/bridge.db)
+  ACCIO_BRIDGE_LOG    Set to "debug" for stderr logging.
+`;
+  process.stdout.write(text);
+}
+
+function checkNodeVersion() {
+  const [major, minor] = process.versions.node.split('.').map(Number);
+  if (major < 22 || (major === 22 && minor < 13)) {
+    process.stderr.write(
+      `accio-work-bridge requires Node.js >= 22.13.0 (found ${process.version}).\n` +
+        'The built-in node:sqlite module is unavailable in older versions.\n'
+    );
+    process.exit(1);
+  }
+}
+
+async function openStore() {
+  checkNodeVersion();
+  const { BridgeStore } = await import('./db.js');
+  return new BridgeStore(resolveDbPath());
+}
+
+async function commandServe() {
+  checkNodeVersion();
+  const { runStdioServer } = await import('./protocol.js');
+  runStdioServer();
+}
+
+async function commandInit() {
+  const store = await openStore();
+  process.stdout.write(
+    JSON.stringify(
+      {
+        ok: true,
+        version: VERSION,
+        home: resolveBridgeHome(),
+        db_path: store.dbPath,
+        counts: store.counts()
+      },
+      null,
+      2
+    ) + '\n'
+  );
+  store.close();
+}
+
+async function commandSummary() {
+  const store = await openStore();
+  const summary = store.summary();
+  store.close();
+  process.stdout.write(JSON.stringify(summary, null, 2) + '\n');
+}
+
+async function commandList({ flags }) {
+  const store = await openStore();
+  const status = typeof flags.status === 'string'
+    ? flags.status.split(',').map((value) => value.trim()).filter(Boolean)
+    : undefined;
+  const result = store.listTasks({
+    status: status && status.length ? (status.length === 1 ? status[0] : status) : undefined,
+    worker: flags.worker,
+    parent_id: flags['parent-id'],
+    limit: flags.limit ? Number(flags.limit) : 20,
+    offset: flags.offset ? Number(flags.offset) : 0
+  });
+  store.close();
+
+  if (flags.json) {
+    process.stdout.write(JSON.stringify(result, null, 2) + '\n');
+    return;
+  }
+
+  process.stdout.write(`total=${result.total} shown=${result.count}\n`);
+  for (const task of result.tasks) {
+    process.stdout.write(
+      [
+        task.id,
+        task.status.padEnd(9),
+        `p${task.priority}`.padEnd(4),
+        (task.claimed_by ?? '-').padEnd(14),
+        task.title
+      ].join('  ') + '\n'
+    );
+  }
+}
+
+async function commandShow({ flags, positional }) {
+  const taskId = positional[0];
+  if (!taskId) {
+    process.stderr.write('Usage: accio-work-bridge show <task_id> [--events] [--json]\n');
+    process.exit(2);
+  }
+  const store = await openStore();
+  const task = store.getTask(taskId);
+  if (!task) {
+    store.close();
+    process.stderr.write(`Task not found: ${taskId}\n`);
+    process.exit(1);
+  }
+  const output = flags.events ? { task, events: store.getEvents(taskId, 100) } : { task };
+  store.close();
+  process.stdout.write(JSON.stringify(output, null, 2) + '\n');
+}
+
+async function commandDoctor() {
+  checkNodeVersion();
+  const store = await openStore();
+  const integrity = store.db.prepare('PRAGMA integrity_check').get();
+  const summary = store.summary();
+  store.close();
+
+  const stat = (() => {
+    try {
+      return fs.statSync(resolveDbPath());
+    } catch {
+      return null;
+    }
+  })();
+
+  const checks = [
+    { name: 'node_version', ok: true, value: process.version },
+    { name: 'database_integrity', ok: integrity?.integrity_check === 'ok', value: integrity?.integrity_check },
+    { name: 'database_file', ok: Boolean(stat), value: resolveDbPath() },
+    { name: 'database_size_bytes', ok: true, value: stat ? Number(stat.size) : 0 },
+    { name: 'writable', ok: true, value: 'SQLite WAL with busy_timeout=5000' },
+    { name: 'queue', ok: true, value: summary.counts }
+  ];
+
+  process.stdout.write(
+    JSON.stringify(
+      {
+        ok: checks.every((check) => check.ok),
+        version: VERSION,
+        home: resolveBridgeHome(),
+        checks,
+        queue: summary
+      },
+      null,
+      2
+    ) + '\n'
+  );
+
+  if (!checks.every((check) => check.ok)) process.exit(1);
+}
+
+async function commandConfig() {
+  const { printConfig } = await import('../scripts/print-config.mjs');
+  printConfig();
+}
+
+async function main() {
+  const { flags, positional } = parseFlags(rawArgs);
+
+  switch (rawCommand) {
+    case 'serve':
+    case 'stdio':
+      await commandServe();
+      break;
+    case 'init':
+      await commandInit();
+      break;
+    case 'summary':
+    case 'status':
+      await commandSummary();
+      break;
+    case 'list':
+      await commandList({ flags, positional });
+      break;
+    case 'show':
+      await commandShow({ flags, positional });
+      break;
+    case 'doctor':
+      await commandDoctor();
+      break;
+    case 'config':
+      await commandConfig();
+      break;
+    case '--version':
+    case '-v':
+    case 'version':
+      process.stdout.write(`${VERSION}\n`);
+      break;
+    case '--help':
+    case '-h':
+    case 'help':
+      printHelp();
+      break;
+    default:
+      process.stderr.write(`Unknown command: ${rawCommand}\n\n`);
+      printHelp();
+      process.exit(2);
+  }
+}
+
+main().catch((error) => {
+  process.stderr.write(`${error?.stack ?? error}\n`);
+  process.exit(1);
+});
