@@ -15,6 +15,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Documented that fixed-conversation dispatcher automations are wake-up mechanisms, not
   session factories, and must not claim unrelated new tasks.
 
+## [1.2.0] - 2026-12-13
+
+### Added
+
+- Installed-expert registry and routing:
+  - `accio_resolve_expert` ranks installed Accio experts with exact `expert_id`s.
+  - Only exact/strong name matches are auto-recommended; keyword-only matches are
+    ambiguous and require a user choice.
+  - `accio_submit_task` accepts `expert_id`, `expert_name` and `required_skill`; unknown
+    experts are rejected instead of silently substituted.
+  - Task metadata records `expert_id`, `expert_name`, `expert_agent_type` and
+    `required_skill`.
+- `session` dispatcher mode: creates a new Accio conversation bound to the selected expert,
+  creates a one-off automation for that conversation, and runs it. This combines expert
+  routing with session isolation.
+- Gateway mode supports `expert_automations` mappings and refuses to run a fixed automation
+  for a different selected expert.
+- CLI: `experts sync`, `experts list`, `experts resolve "<task text>"`.
+- Expert routing docs and tests (14 total).
+
 ## [1.1.0] - 2026-12-13
 
 ### Added
@@ -74,6 +94,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Five integration tests, including two independent MCP client processes.
 - GitHub Actions test workflow for Node 22 and 24.
 
+[1.2.0]: https://github.com/Moonlit-Pages/accio-work-mcp-bridge/releases/tag/v1.2.0
 [1.1.0]: https://github.com/Moonlit-Pages/accio-work-mcp-bridge/releases/tag/v1.1.0
 [1.0.1]: https://github.com/Moonlit-Pages/accio-work-mcp-bridge/releases/tag/v1.0.1
 [1.0.0]: https://github.com/Moonlit-Pages/accio-work-mcp-bridge/releases/tag/v1.0.0

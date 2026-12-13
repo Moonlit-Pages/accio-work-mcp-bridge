@@ -55,6 +55,7 @@ Usage:
   accio-work-mcp-bridge config       Print MCP config snippets for this machine.
   accio-work-mcp-bridge dispatch     Trigger the configured Accio automation once.
   accio-work-mcp-bridge dispatch-config  Print sanitized dispatch configuration.
+  accio-work-mcp-bridge experts sync|list|resolve  Manage the installed-expert registry.
   accio-work-mcp-bridge --version    Print version.
   accio-work-mcp-bridge --help       Show this help.
 
@@ -236,9 +237,79 @@ async function commandDispatchConfig() {
     timeout_ms: config.timeoutMs,
     config_file: config.filePath,
     config_file_exists: fs.existsSync(config.filePath),
+    worker_prompt_file: config.workerPromptFile,
     ...(config.fileError ? { error: config.fileError } : {})
   };
   process.stdout.write(JSON.stringify(safe, null, 2) + '\n');
+}
+
+async function commandExperts({ flags, positional }) {
+  const action = positional[0] ?? 'list';
+  const { loadExpertRegistry, syncExpertRegistry, resolveExperts, publicExpert } = await import('./experts.js');
+
+  if (action === 'sync') {
+    const registry = await syncExpertRegistry();
+    process.stdout.write(
+      JSON.stringify(
+        {
+          ok: true,
+          synced_at: registry.synced_at,
+          space_dir: registry.space_dir,
+          experts: registry.experts.length
+        },
+        null,
+        2
+      ) + '\n'
+    );
+    return;
+  }
+
+  const registry = await loadExpertRegistry({ refresh: flags.refresh === true });
+
+  if (action === 'resolve') {
+    const query = positional.slice(1).join(' ');
+    if (!query.trim()) {
+      process.stderr.write('Usage: accio-work-mcp-bridge experts resolve "<task text>"\n');
+      process.exit(2);
+    }
+    const result = resolveExperts(query, registry, { limit: Number(flags.limit ?? 5) });
+    process.stdout.write(
+      JSON.stringify(
+        {
+          query,
+          recommended: publicExpert(result.recommended),
+          ambiguous: result.ambiguous,
+          reason: result.reason,
+          candidates: result.candidates.map(publicExpert)
+        },
+        null,
+        2
+      ) + '\n'
+    );
+    return;
+  }
+
+  if (action === 'list') {
+    if (flags.json) {
+      process.stdout.write(JSON.stringify(registry, null, 2) + '\n');
+      return;
+    }
+    process.stdout.write(`synced_at=${registry.synced_at} experts=${registry.experts.length}\n`);
+    for (const expert of registry.experts) {
+      process.stdout.write(
+        [
+          expert.expert_id,
+          expert.name.padEnd(28),
+          (expert.agent_type ?? '-').padEnd(38),
+          `${expert.skills.length} skills`
+        ].join('  ') + '\n'
+      );
+    }
+    return;
+  }
+
+  process.stderr.write('Usage: accio-work-mcp-bridge experts sync|list|resolve "<task text>"\n');
+  process.exit(2);
 }
 
 async function main() {
@@ -273,6 +344,9 @@ async function main() {
       break;
     case 'dispatch-config':
       await commandDispatchConfig();
+      break;
+    case 'experts':
+      await commandExperts({ flags, positional });
       break;
     case '--version':
     case '-v':

@@ -94,6 +94,7 @@ Extensions:
 | Tool | Caller | Purpose |
 | --- | --- | --- |
 | `accio_review_task` | OpenCode / Codex | Record an independent verdict with checklist and comment. |
+| `accio_resolve_expert` | OpenCode / Codex | Rank installed Accio experts and return exact `expert_id`s; ambiguous results require a user choice. |
 | `accio_list_tasks` | Any | Filtered task list for dashboards and follow-up chains. |
 | `accio_health` | Any | Version, DB path, counts and runtime checks. |
 
@@ -114,9 +115,10 @@ git clone https://github.com/Moonlit-Pages/accio-work-mcp-bridge.git
 cd accio-work-mcp-bridge
 
 node src/cli.js doctor      # Node version, DB integrity, queue health
-npm test                    # 11 tests: queue + dispatcher
+npm test                    # 14 tests: queue + dispatcher + experts
 npm run demo                # full submit -> claim -> progress -> result -> review
 node src/cli.js config      # absolute-path config snippets for this machine
+node src/cli.js experts sync # snapshot installed Accio experts (run in the target space)
 ```
 
 The demo prints a timeline and verifies the artifact independently before approving it.
@@ -174,7 +176,7 @@ See [docs/OPENCODE_SETUP.md](docs/OPENCODE_SETUP.md) for workflow guidance and a
    ACCIO_BRIDGE_HOME=C:\Users\you\.accio-work-bridge
    ```
 
-6. Save and run the built-in connection test. It should report **11 tools**.
+6. Save and run the built-in connection test. It should report **12 tools**.
 
 **Option B — local gateway script (best effort):**
 
@@ -204,16 +206,33 @@ The prompt tells Accio to claim at most one task, execute it, heartbeat, submit 
 
 ### 4. Optional: wake Accio immediately (P1)
 
-The 30-minute automation is the reliable fallback. To remove most of the wait, let the bridge trigger the automation after `accio_submit_task`:
+The 30-minute automation is the reliable fallback. To remove most of the wait, let the bridge trigger the automation after `accio_submit_task`.
+
+**Session mode (recommended: new conversation + selected expert):**
 
 ```bash
-# Gateway mode: calls POST /automations/:id/run on Accio's loopback Gateway.
+export ACCIO_BRIDGE_DISPATCH_MODE=session
+export ACCIO_BRIDGE_WORKER_PROMPT_FILE=C:/Users/you/accio-work-mcp-bridge/examples/scheduled-task-prompt.zh.md
+```
+
+The bridge creates a new conversation for the task's `expert_id`, creates a one-off automation bound to it, and runs it. Use this for new tasks; it combines expert routing with session isolation.
+
+**Gateway mode (fixed worker):**
+
+```bash
+# Calls POST /automations/:id/run on Accio's loopback Gateway.
 export ACCIO_BRIDGE_DISPATCH_MODE=gateway
 export ACCIO_BRIDGE_AUTOMATION_ID=cron-...
 # Optional; auto-discovered from Accio's gateway-cli.json when omitted:
 # export ACCIO_GATEWAY_URL=http://localhost:4097
 # export ACCIO_GATEWAY_USER=phoenix
 # export ACCIO_GATEWAY_PASSWORD=...
+```
+
+For multiple experts in gateway mode, map them:
+
+```bash
+export ACCIO_BRIDGE_EXPERT_AUTOMATIONS={"MID-...":"cron-..."}
 ```
 
 or use an Accio automation Webhook:
@@ -288,11 +307,28 @@ More: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and [docs/PROTOCOL.md](docs/P
 Accio keeps conversation memory. Dispatch a **new task** into a **new Accio conversation**;
 reuse a conversation only for a genuine continuation (`parent_id` plus the same goal,
 scope and deliverable). If you cannot tell, ask. Never mix unrelated tasks or acceptance
-criteria in one conversation. The gateway/webhook dispatcher is a wake-up mechanism, not a
-session factory; a fixed-conversation automation must not pick up an unrelated new task.
+criteria in one conversation. Use `session` dispatch mode for a new conversation; a
+fixed-conversation gateway automation must not pick up an unrelated new task.
 
 See [docs/SESSION_ISOLATION.md](docs/SESSION_ISOLATION.md) and the
 [Chinese version](docs/SESSION_ISOLATION.zh-CN.md).
+
+### Expert routing
+
+Accio has many installed and personal experts. Do not guess:
+
+1. `node src/cli.js experts sync` snapshots installed experts in the current space.
+2. Call `accio_resolve_expert` with the task text. It returns exact `expert_id`s and flags
+   ambiguity; only an exact/strong name match is auto-recommended.
+3. If ambiguous or the user named a different expert, ask the user. Unknown experts are
+   rejected; never substitute another expert.
+4. Submit with `expert_id` (or exact `expert_name`) and preserve `required_skill`.
+5. Use `ACCIO_BRIDGE_DISPATCH_MODE=session` to create a new conversation bound to that
+   expert, or an `expert_automations` mapping in gateway mode.
+
+Only installed experts in the current Accio space are routable. See
+[docs/EXPERT_ROUTING.md](docs/EXPERT_ROUTING.md) and
+[Chinese version](docs/EXPERT_ROUTING.zh-CN.md).
 
 Interface evidence and upgrade analysis: [docs/ACCIO_INTERFACE_INVESTIGATION.md](docs/ACCIO_INTERFACE_INVESTIGATION.md).
 
@@ -309,6 +345,7 @@ accio-work-mcp-bridge doctor       Node/database/queue checks
 accio-work-mcp-bridge config       Print MCP config snippets
 accio-work-mcp-bridge dispatch     Trigger the configured Accio automation once
 accio-work-mcp-bridge dispatch-config  Print sanitized dispatcher config
+accio-work-mcp-bridge experts sync|list|resolve  Manage the installed-expert registry
 ```
 
 Environment:
@@ -320,8 +357,9 @@ Environment:
 | `ACCIO_BRIDGE_LOG` | unset | `debug` for stderr request logging. |
 | `ACCIO_BRIDGE_MAX_RESULT_BYTES` | `8388608` | Maximum result payload. |
 | `ACCIO_BRIDGE_ALLOW_SELF_REVIEW` | unset | `1` disables the independent-review guard (not recommended). |
-| `ACCIO_BRIDGE_DISPATCH_MODE` | `off` | `gateway` / `webhook` to wake an automation after submit. |
+| `ACCIO_BRIDGE_DISPATCH_MODE` | `off` | `session`, `gateway` or `webhook` to wake an automation after submit. |
 | `ACCIO_BRIDGE_AUTOMATION_ID` | unset | Automation id for gateway dispatch. |
+| `ACCIO_BRIDGE_EXPERTS_FILE` | `<home>/experts.json` | Expert registry cache. |
 
 ## Security
 
@@ -362,6 +400,7 @@ src/
   protocol.js    JSON-RPC / MCP methods and stdio framing
   tools.js       Tool schemas, validation and handlers
   db.js          SQLite schema, queue transactions, leases
+  experts.js     Installed-expert registry and matching
   client.js      Reusable MCP stdio client (tests, demo, scripts)
   cli.js         Human-facing CLI
 scripts/
@@ -370,8 +409,9 @@ scripts/
   print-config.mjs  Absolute-path config generator
 test/
   bridge.test.mjs   5 queue integration tests
-  dispatch.test.mjs 6 dispatcher tests (mock Gateway/Webhook)
-docs/               Architecture, protocol, setup guides
+  dispatch.test.mjs 7 dispatcher tests (mock Gateway/Webhook/session)
+  experts.test.mjs  2 expert-routing tests
+docs/               Architecture, protocol, setup guides, expert routing
 examples/           Config snippets and scheduled-task prompts
 ```
 

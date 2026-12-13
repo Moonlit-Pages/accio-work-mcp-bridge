@@ -15,6 +15,7 @@
 *.key
 dispatch.json
 dispatch.local.json
+experts.json
 
 # Dependencies (the project intentionally has none)
 node_modules/

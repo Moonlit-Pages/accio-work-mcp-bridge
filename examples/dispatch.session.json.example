@@ -1,0 +1,8 @@
+{
+  "mode": "session",
+  "worker_prompt_file": "C:\\Users\\you\\accio-work-mcp-bridge\\examples\\scheduled-task-prompt.zh.md",
+  "conversation_prefix": "Bridge task",
+  "automation_prefix": "Bridge Worker",
+  "session_timeout_seconds": 1800,
+  "session_ttl_ms": 7200000
+}

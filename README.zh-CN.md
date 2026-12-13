@@ -94,6 +94,7 @@ stateDiagram-v2
 | 工具 | 调用方 | 作用 |
 | --- | --- | --- |
 | `accio_review_task` | OpenCode / Codex | 记录独立审核结论、检查清单和意见。 |
+| `accio_resolve_expert` | OpenCode / Codex | 对已安装专家排名，返回精确 `expert_id`；歧义时必须由用户选择。 |
 | `accio_list_tasks` | 任意 | 按状态、Worker、父任务过滤任务列表。 |
 | `accio_health` | 任意 | 返回版本、数据库路径、任务计数和运行信息。 |
 
@@ -114,9 +115,10 @@ git clone https://github.com/Moonlit-Pages/accio-work-mcp-bridge.git
 cd accio-work-mcp-bridge
 
 node src/cli.js doctor      # 检查 Node 版本、数据库完整性和队列状态
-npm test                    # 11 个测试：队列 + 触发器
+npm test                    # 14 个测试：队列 + 触发器 + 专家路由
 npm run demo                # 完整演示：下发 -> 领取 -> 进度 -> 结果 -> 审核
 node src/cli.js config      # 输出本机绝对路径的 MCP 配置片段
+node src/cli.js experts sync # 同步当前 Accio 空间已安装专家
 ```
 
 演示脚本会在临时目录里真的创建一个文件，模拟 Worker 提交产物，然后由编排方读取文件、逐项验收，再批准。
@@ -174,7 +176,7 @@ node src/cli.js config      # 输出本机绝对路径的 MCP 配置片段
    ACCIO_BRIDGE_HOME=C:\Users\you\.accio-work-bridge
    ```
 
-6. 保存并执行连接测试，应显示 **11 个工具**。
+6. 保存并执行连接测试，应显示 **12 个工具**。
 
 **方式 B：本地 Gateway 脚本（尽力而为）**
 
@@ -204,16 +206,33 @@ Accio 的自动化工具白名单提供 Host 工具 `mcp_call` 用于 MCP 发现
 
 ### 4. 可选：提交后立即唤醒 Accio（P1）
 
-30 分钟周期是可靠兜底。要减少等待，可让桥在 `accio_submit_task` 成功后主动触发该自动化：
+30 分钟周期是可靠兜底。要减少等待，可让桥在 `accio_submit_task` 成功后主动触发：
+
+**Session 模式（推荐：新会话 + 选中专家）：**
 
 ```bash
-# Gateway 模式：调用 Accio 本地回环 Gateway 的 POST /automations/:id/run
+export ACCIO_BRIDGE_DISPATCH_MODE=session
+export ACCIO_BRIDGE_WORKER_PROMPT_FILE=C:/Users/you/accio-work-mcp-bridge/examples/scheduled-task-prompt.zh.md
+```
+
+桥会为任务的 `expert_id` 新建 Accio 会话，创建绑定该会话的一次性自动化并运行。新任务用这个模式，同时满足专家路由与会话隔离。
+
+**Gateway 模式（固定 Worker）：**
+
+```bash
+# 调用 Accio 本地回环 Gateway 的 POST /automations/:id/run
 export ACCIO_BRIDGE_DISPATCH_MODE=gateway
 export ACCIO_BRIDGE_AUTOMATION_ID=cron-...
 # 可选；省略时自动从 Accio 的 gateway-cli.json 读取
 # export ACCIO_GATEWAY_URL=http://localhost:4097
 # export ACCIO_GATEWAY_USER=phoenix
 # export ACCIO_GATEWAY_PASSWORD=...
+```
+
+多个专家时配置映射：
+
+```bash
+export ACCIO_BRIDGE_EXPERT_AUTOMATIONS={"MID-...":"cron-..."}
 ```
 
 或者使用 Accio 自动化的 Webhook：
@@ -287,10 +306,25 @@ OpenCode 不应只读这段文字。它要自己重跑测试、检查 diff，然
 
 Accio 会保留会话记忆。**新任务**必须下发到**新的 Accio 会话**；只有真正的继续任务
 （有 `parent_id`，且目标、范围、交付物连续）才复用原会话。无法判断时先询问用户。
-不得把无关任务或独立验收标准混在同一会话。Gateway/Webhook 触发器只是唤醒机制，不是
-会话工厂；绑定固定会话的自动化不得领取无关的新任务。
+不得把无关任务或独立验收标准混在同一会话。新任务使用 `session` 模式新开会话；绑定固定
+会话的 gateway 自动化不得领取无关的新任务。
 
 详见 [docs/SESSION_ISOLATION.zh-CN.md](docs/SESSION_ISOLATION.zh-CN.md)（[English](docs/SESSION_ISOLATION.md)）。
+
+### 专家路由
+
+Accio 有很多已安装专家和个人专家。不要猜：
+
+1. 运行 `node src/cli.js experts sync`，同步当前空间已安装专家。
+2. 用任务文本调用 `accio_resolve_expert`，返回精确 `expert_id` 并标记歧义；只有精确/
+   强专家名匹配才会给出推荐。
+3. 歧义或用户点名了其他专家时，先问用户。未知专家直接拒绝，绝不用其他专家替代。
+4. 提交时传 `expert_id`（或精确 `expert_name`），并保留 `required_skill`。
+5. 用 `ACCIO_BRIDGE_DISPATCH_MODE=session` 为选中的专家新建会话；gateway 模式则配置
+   `expert_automations` 映射。
+
+只有当前 Accio 空间里已安装的专家可路由。详见
+[docs/EXPERT_ROUTING.zh-CN.md](docs/EXPERT_ROUTING.zh-CN.md)（[English](docs/EXPERT_ROUTING.md)）。
 
 接口证据与升级分析见 [docs/ACCIO_INTERFACE_INVESTIGATION.md](docs/ACCIO_INTERFACE_INVESTIGATION.md)。
 
@@ -307,6 +341,7 @@ accio-work-mcp-bridge doctor       Node / 数据库 / 队列检查
 accio-work-mcp-bridge config       输出 MCP 配置片段
 accio-work-mcp-bridge dispatch     手动触发一次已配置的 Accio 自动化
 accio-work-mcp-bridge dispatch-config  输出脱敏后的触发器配置
+accio-work-mcp-bridge experts sync|list|resolve  管理已安装专家注册表
 ```
 
 环境变量：
@@ -318,8 +353,9 @@ accio-work-mcp-bridge dispatch-config  输出脱敏后的触发器配置
 | `ACCIO_BRIDGE_LOG` | 未设置 | 设为 `debug` 输出 stderr 请求日志。 |
 | `ACCIO_BRIDGE_MAX_RESULT_BYTES` | `8388608` | 单次结果载荷上限。 |
 | `ACCIO_BRIDGE_ALLOW_SELF_REVIEW` | 未设置 | 设为 `1` 关闭独立审核保护（不推荐）。 |
-| `ACCIO_BRIDGE_DISPATCH_MODE` | `off` | `gateway` / `webhook`，提交后唤醒自动化。 |
+| `ACCIO_BRIDGE_DISPATCH_MODE` | `off` | `session` / `gateway` / `webhook`，提交后唤醒自动化。 |
 | `ACCIO_BRIDGE_AUTOMATION_ID` | 未设置 | Gateway 模式使用的自动化 ID。 |
+| `ACCIO_BRIDGE_EXPERTS_FILE` | `<home>/experts.json` | 专家注册表缓存。 |
 
 ## 安全说明
 
@@ -360,6 +396,7 @@ src/
   protocol.js    JSON-RPC / MCP 方法与 stdio 帧
   tools.js       工具 schema、参数校验、处理函数
   db.js          SQLite 表结构、队列事务、租约
+  experts.js     已安装专家注册表与匹配
   client.js      可复用的 MCP stdio 客户端（测试、演示、脚本）
   cli.js         人类可用的命令行
 scripts/
@@ -368,8 +405,9 @@ scripts/
   print-config.mjs  生成绝对路径配置
 test/
   bridge.test.mjs   5 个队列集成测试
-  dispatch.test.mjs 6 个触发器测试（模拟 Gateway/Webhook）
-docs/               架构、协议、接入指南
+  dispatch.test.mjs 7 个触发器测试（模拟 Gateway/Webhook/session）
+  experts.test.mjs  2 个专家路由测试
+docs/               架构、协议、接入指南、专家路由
 examples/           配置片段和定时任务提示词
 ```
 

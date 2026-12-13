@@ -195,3 +195,72 @@ test('MCP submit_task triggers the configured gateway dispatch', async () => {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('session dispatch creates a new conversation and automation for the selected expert', async () => {
+  const requests = [];
+  const server = http.createServer((req, res) => {
+    let body = '';
+    req.on('data', (chunk) => { body += chunk; });
+    req.on('end', () => {
+      let parsed = null;
+      try { parsed = body ? JSON.parse(body) : null; } catch {}
+      requests.push({ url: req.url, body: parsed });
+      if (req.url === '/conversation') {
+        res.writeHead(201, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ success: true, data: { id: 'CID-test-session' } }));
+        return;
+      }
+      if (req.url === '/automations') {
+        res.writeHead(201, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ success: true, data: { id: 'cron-test-session' } }));
+        return;
+      }
+      if (req.url === '/automations/cron-test-session/run') {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ success: true, data: { status: 'ok' } }));
+        return;
+      }
+      res.writeHead(404, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ success: false }));
+    });
+  });
+  const port = await listen(server);
+  const promptFile = path.join(os.tmpdir(), `accio-session-prompt-${process.pid}.md`);
+  fs.writeFileSync(promptFile, 'worker prompt');
+  try {
+    const result = await dispatchTask(
+      {
+        id: 'task-session',
+        title: 'Optimize product detail page',
+        metadata: { expert_id: 'MID-SELLER', expert_name: 'Seller Expert' }
+      },
+      {
+        env: {
+          ACCIO_BRIDGE_DISPATCH_MODE: 'session',
+          ACCIO_GATEWAY_URL: `http://127.0.0.1:${port}`,
+          ACCIO_GATEWAY_USER: 'phoenix',
+          ACCIO_GATEWAY_PASSWORD: 'secret',
+          ACCIO_BRIDGE_WORKER_PROMPT_FILE: promptFile
+        }
+      }
+    );
+    assert.equal(result.ok, true);
+    assert.equal(result.mode, 'session');
+    assert.equal(result.expert_id, 'MID-SELLER');
+    assert.equal(result.conversation_id, 'CID-test-session');
+    assert.equal(result.automation_id, 'cron-test-session');
+
+    const conversation = requests.find((entry) => entry.url === '/conversation');
+    assert.equal(conversation.body.agentId, 'MID-SELLER');
+    assert.equal(conversation.body.type, 'dm');
+    assert.match(conversation.body.name, /task-session/);
+
+    const automation = requests.find((entry) => entry.url === '/automations');
+    assert.equal(automation.body.agentId, 'MID-SELLER');
+    assert.equal(automation.body.target.conversationId, 'CID-test-session');
+    assert.equal(automation.body.prompt, 'worker prompt');
+  } finally {
+    await close(server);
+    fs.rmSync(promptFile, { force: true });
+  }
+});

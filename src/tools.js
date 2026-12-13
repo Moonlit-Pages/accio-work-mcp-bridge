@@ -15,6 +15,12 @@ import {
 } from './config.js';
 import { fail } from './errors.js';
 import { dispatchTask } from './dispatch.js';
+import {
+  findExpert,
+  loadExpertRegistry,
+  publicExpert,
+  resolveExperts
+} from './experts.js';
 
 const MAX_RESULT_BYTES = (() => {
   const configured = Number(process.env.ACCIO_BRIDGE_MAX_RESULT_BYTES);
@@ -127,6 +133,72 @@ export function buildTools(store) {
   // ---------------------------------------------------------------------------
 
   tools.push({
+    name: 'accio_resolve_expert',
+    title: 'Resolve the right Accio expert',
+    description:
+      'Rank installed Accio experts for a task description using the locally synced expert registry. Returns candidates with expert_id, name, agent_type, skills and match reasons. If ambiguous, ask the user to choose; do not guess. Use the chosen expert_id in accio_submit_task.',
+    annotations: {
+      title: 'Resolve the right Accio expert',
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false
+    },
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        query: {
+          type: 'string',
+          minLength: 1,
+          description:
+            'Task title plus the key goal, platform, artifact and constraints. Include Chinese/English domain terms when they matter.'
+        },
+        limit: { type: 'integer', minimum: 1, maximum: 10, default: 5 },
+        refresh: {
+          type: 'boolean',
+          default: false,
+          description: 'Re-sync installed experts from the current Accio space before ranking.'
+        }
+      },
+      required: ['query']
+    },
+    async handler(args) {
+      const input = asArgs(args);
+      const query = readString(input, 'query', { required: true });
+      const limit = readInteger(input, 'limit', { min: 1, max: 10, default: 5 });
+      const refresh = readBoolean(input, 'refresh');
+      let registry;
+      try {
+        registry = await loadExpertRegistry({ refresh });
+      } catch (error) {
+        fail('EXPERT_REGISTRY_UNAVAILABLE', String(error?.message ?? error), {
+          hint: 'Run `node src/cli.js experts sync` on the desktop.'
+        });
+      }
+      if (!registry.experts?.length) {
+        fail('EXPERT_REGISTRY_EMPTY', 'No installed Accio experts found', {
+          hint: 'Run `node src/cli.js experts sync` on the desktop.'
+        });
+      }
+      const result = resolveExperts(query, registry, { limit });
+      return publicSummary({
+        query,
+        recommended: publicExpert(result.recommended),
+        ambiguous: result.ambiguous,
+        strong_name_match: result.strongNameMatch,
+        reason: result.reason,
+        candidates: result.candidates.map(publicExpert),
+        registry: {
+          synced_at: registry.synced_at,
+          count: registry.experts.length,
+          space_dir: registry.space_dir
+        }
+      });
+    }
+  });
+
+  tools.push({
     name: 'accio_submit_task',
     title: 'Submit task to Accio Work',
     description:
@@ -168,6 +240,21 @@ export function buildTools(store) {
           type: 'string',
           description: 'Parent task id when this is a follow-up or rework task.'
         },
+        expert_id: {
+          type: 'string',
+          description:
+            'Installed Accio agent id from accio_resolve_expert (for example MID-...). Exact; never guess.'
+        },
+        expert_name: {
+          type: 'string',
+          description:
+            'Exact installed expert name as an alternative to expert_id. Resolved against the local registry.'
+        },
+        required_skill: {
+          type: 'string',
+          description:
+            'Exact skill identifier the worker must use, when the user named one. Preserved verbatim in metadata and the task brief.'
+        },
         due_at: {
           type: 'string',
           description: 'Optional ISO-8601 deadline, for example 2026-12-31T18:00:00+08:00.'
@@ -200,8 +287,46 @@ export function buildTools(store) {
       const metadata = readObject(input, 'metadata');
       const idempotencyKey = readOptionalString(input, 'idempotency_key', 200);
       const actor = readOptionalString(input, 'actor') ?? 'opencode';
+      const expertId = readOptionalString(input, 'expert_id');
+      const expertName = readOptionalString(input, 'expert_name');
+      const requiredSkill = readOptionalString(input, 'required_skill');
 
-      if (resultSize(instructions, acceptanceCriteria, metadata) > MAX_RESULT_BYTES) {
+      let expert = null;
+      if (expertId || expertName) {
+        let registry;
+        try {
+          registry = await loadExpertRegistry();
+        } catch (error) {
+          fail('EXPERT_REGISTRY_UNAVAILABLE', String(error?.message ?? error), {
+            hint: 'Run `node src/cli.js experts sync` on the desktop.'
+          });
+        }
+        expert = findExpert(registry, expertId ?? expertName);
+        if (!expert) {
+          fail(
+            'EXPERT_NOT_FOUND',
+            `No installed Accio expert matches '${expertId ?? expertName}'`,
+            {
+              requested: expertId ?? expertName,
+              hint: 'Call accio_resolve_expert and use the exact expert_id.'
+            }
+          );
+        }
+      }
+
+      const mergedMetadata = {
+        ...(metadata ?? {}),
+        ...(expert
+          ? {
+              expert_id: expert.expert_id,
+              expert_name: expert.name,
+              expert_agent_type: expert.agent_type
+            }
+          : {}),
+        ...(requiredSkill ? { required_skill: requiredSkill } : {})
+      };
+
+      if (resultSize(instructions, acceptanceCriteria, mergedMetadata) > MAX_RESULT_BYTES) {
         fail('PAYLOAD_TOO_LARGE', `Task brief exceeds ${MAX_RESULT_BYTES} bytes`);
       }
 
@@ -213,7 +338,7 @@ export function buildTools(store) {
         priority,
         parent_id: parentId,
         due_at: dueAt,
-        metadata,
+        metadata: mergedMetadata,
         idempotency_key: idempotencyKey,
         actor
       });
@@ -228,6 +353,7 @@ export function buildTools(store) {
         created: created.created,
         deduplicated: created.deduplicated,
         task: created.task,
+        expert: publicExpert(expert),
         dispatch,
         next:
           'The Accio Work worker will claim this task on its next scheduled run. Poll accio_get_status or accio_get_result.'

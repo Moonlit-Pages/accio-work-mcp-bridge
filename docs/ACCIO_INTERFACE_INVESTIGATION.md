@@ -90,7 +90,8 @@ A custom MCP bridge is the right integration point.
 Live read-only responses (summarized, no business content):
 
 - `GET /mcp-servers` → custom server `accio-work-bridge`, `status: connected`,
-  `transport: stdio`, `toolCount: 11`.
+  `transport: stdio`, `toolCount: 11` at investigation time. Current version adds
+  `accio_resolve_expert`, so the count is 12.
 - `GET /automations` → one disabled collection job; scheduler healthy.
 - `GET /automations/status` → `scheduler.running: true`, `pollIntervalMs: 60000`.
 - `GET /automations/tools` → 96 tools for automation sessions, including `mcp_call`.

@@ -32,7 +32,7 @@ Menu labels vary slightly between Accio versions; look for **MCP**, **Connectors
      ACCIO_BRIDGE_HOME=C:\Users\you\.accio-work-bridge
      ```
 4. Save and run **Test connection**.
-5. Expect **11 tools** and a connected status.
+5. Expect **12 tools** and a connected status.
 
 If your Accio version has only a single “command” field, enter:
 
@@ -55,7 +55,7 @@ Expected output ends with:
 ```json
 {
   "connected": true,
-  "toolCount": 11
+  "toolCount": 12
 }
 ```
 
@@ -104,6 +104,22 @@ node src/cli.js summary
 
 ## Create the scheduled worker task
 
+### Choose the expert first
+
+Before creating a worker, sync the installed experts in the current Accio space:
+
+```bash
+node src/cli.js experts sync
+node src/cli.js experts list
+node src/cli.js experts resolve "优化国际站商品 1600226543932 详情页"
+```
+
+Use `accio_resolve_expert` from OpenCode. Only an exact/strong expert-name match gets a
+`recommended`; otherwise the result is ambiguous and you must ask the user. Submit with the
+exact `expert_id` (or exact `expert_name`) and preserve `required_skill` verbatim. Unknown
+experts are rejected; never substitute another expert. Only installed experts in the
+current space are routable. See [EXPERT_ROUTING.md](EXPERT_ROUTING.md).
+
 ### Session isolation first
 
 Accio keeps conversation memory. Before configuring or triggering the worker:
@@ -143,19 +159,35 @@ Recommended settings:
 The automation's periodic schedule is the fallback. To wake it immediately after
 `accio_submit_task`, configure one of two dispatch modes.
 
-**Gateway mode (recommended for this desktop):**
+**Session mode (recommended for expert routing + isolation):**
+
+```bash
+export ACCIO_BRIDGE_DISPATCH_MODE=session
+export ACCIO_BRIDGE_WORKER_PROMPT_FILE=C:/Users/you/accio-work-mcp-bridge/examples/scheduled-task-prompt.zh.md
+# Optional:
+# export ACCIO_BRIDGE_CONVERSATION_PREFIX="Bridge task"
+# export ACCIO_BRIDGE_AUTOMATION_PREFIX="Bridge Worker"
+# export ACCIO_BRIDGE_SESSION_TIMEOUT_SECONDS=1800
+```
+
+Session mode creates a new conversation for the task's selected `expert_id`, creates a
+one-off automation bound to that conversation, and runs it. The task must have an
+`expert_id` from `accio_resolve_expert`.
+
+**Gateway mode (fixed workers):**
 
 ```bash
 export ACCIO_BRIDGE_DISPATCH_MODE=gateway
 export ACCIO_BRIDGE_AUTOMATION_ID=cron-...
-# Optional overrides. When omitted, the bridge reads Accio's local
-# ~/.accio/accounts/*/.accio/runtime/gateway-cli.json.
-# export ACCIO_GATEWAY_URL=http://localhost:4097
-# export ACCIO_GATEWAY_USER=phoenix
-# export ACCIO_GATEWAY_PASSWORD=...
+# Map selected experts to dedicated automations:
+# export ACCIO_BRIDGE_EXPERT_AUTOMATIONS={"MID-...":"cron-..."}
+# Or declare the fixed automation’s agent:
+# export ACCIO_BRIDGE_AGENT_ID=MID-...
 ```
 
-The bridge calls `POST /automations/:id/run` with Accio's loopback Basic Auth.
+The bridge calls `POST /automations/:id/run` with Accio's loopback Basic Auth. A selected
+expert without a mapping, or a mismatch with `ACCIO_BRIDGE_AGENT_ID`, is rejected rather than
+run on the wrong expert.
 
 **Webhook mode:**
 

@@ -16,7 +16,7 @@ The server implements MCP over stdio using newline-delimited JSON-RPC 2.0. It is
 | `initialize` | Returns protocol version, capabilities, server info and usage instructions. |
 | `notifications/initialized` | No response. |
 | `ping` | Returns `{}`. |
-| `tools/list` | Returns all 11 tools with JSON Schemas. |
+| `tools/list` | Returns all 12 tools with JSON Schemas. |
 | `tools/call` | Executes a tool. Business failures are returned as `isError: true` with a JSON text payload. |
 | `resources/list` | Empty list. |
 | `resources/templates/list` | Empty list. |
@@ -54,6 +54,9 @@ Business errors are normal MCP tool results:
 | `SELF_REVIEW_FORBIDDEN` | Reviewer equals the claiming worker. |
 | `BRIDGE_BUSY` | SQLite still busy after the timeout; retry. |
 | `PAYLOAD_TOO_LARGE` | Result or brief exceeds `ACCIO_BRIDGE_MAX_RESULT_BYTES`. |
+| `EXPERT_NOT_FOUND` | `expert_id` / `expert_name` is not an installed expert. |
+| `EXPERT_REGISTRY_UNAVAILABLE` | Expert registry could not be synced or loaded. |
+| `EXPERT_REGISTRY_EMPTY` | No installed experts found in the current Accio space. |
 | `INTERNAL_ERROR` | Unexpected failure. |
 
 ## Tools
@@ -62,15 +65,26 @@ Business errors are normal MCP tool results:
 
 Required: `title`, `instructions`.
 
-Optional: `acceptance_criteria`, `workspace`, `priority` (0–100, default 50), `parent_id`, `due_at` (ISO-8601), `metadata` (object), `idempotency_key`, `actor` (default `opencode`).
+Optional: `acceptance_criteria`, `workspace`, `priority` (0–100, default 50), `parent_id`, `due_at` (ISO-8601), `metadata` (object), `idempotency_key`, `actor` (default `opencode`), `expert_id`, `expert_name`, `required_skill`.
 
-Returns the created task, including `task_id` and `status: "pending"`. Reusing an `idempotency_key` returns the original task with `deduplicated: true`. The response also includes a best-effort `dispatch` object:
+`expert_id` / `expert_name` are validated against the installed-expert registry. An unknown expert returns `EXPERT_NOT_FOUND`; the bridge never silently substitutes another expert. `required_skill` is preserved verbatim in task metadata.
+
+Returns the created task, including `task_id` and `status: "pending"`. Reusing an `idempotency_key` returns the original task with `deduplicated: true`. The response also includes the resolved `expert` and a best-effort `dispatch` object:
 
 ```json
 { "attempted": true, "ok": true, "mode": "gateway", "http_status": 200 }
 ```
 
 A failed dispatch does not fail task creation; the periodic automation remains the fallback.
+
+### `accio_resolve_expert`
+
+Required: `query` (task title plus goal, platform, artifact and constraints). Optional:
+`limit` (1–10, default 5), `refresh` (re-sync installed experts first).
+
+Returns `recommended` only for an exact or strong expert-name match; otherwise
+`ambiguous: true` and a candidate list. The caller must ask the user to choose. Only
+installed experts in the current Accio space are returned.
 
 ### `accio_get_status`
 
@@ -226,7 +240,7 @@ Schema version is stored in `PRAGMA user_version` (currently `1`).
 | `ACCIO_BRIDGE_LOG` | unset | `debug` logs requests to stderr. |
 | `ACCIO_BRIDGE_MAX_RESULT_BYTES` | `8388608` | Result/brief payload limit. |
 | `ACCIO_BRIDGE_ALLOW_SELF_REVIEW` | unset | `1` disables the self-review guard. |
-| `ACCIO_BRIDGE_DISPATCH_MODE` | `off` | `gateway` or `webhook` to wake an Accio automation after submit. |
+| `ACCIO_BRIDGE_DISPATCH_MODE` | `off` | `session`, `gateway` or `webhook` to wake an Accio automation after submit. |
 | `ACCIO_BRIDGE_AUTOMATION_ID` | unset | Accio automation id for gateway dispatch. |
 | `ACCIO_GATEWAY_URL` | auto-discovered | Local Gateway URL override. |
 | `ACCIO_GATEWAY_USER` / `ACCIO_GATEWAY_PASSWORD` | auto-discovered | Local Gateway Basic Auth override. |
@@ -235,3 +249,7 @@ Schema version is stored in `PRAGMA user_version` (currently `1`).
 | `ACCIO_BRIDGE_WEBHOOK_BODY` | unset | Raw or JSON webhook body. |
 | `ACCIO_BRIDGE_DISPATCH_TIMEOUT_MS` | `10000` | Dispatch HTTP timeout. |
 | `ACCIO_BRIDGE_DISPATCH_CONFIG` | `<home>/dispatch.json` | Optional local dispatch config file. |
+| `ACCIO_BRIDGE_WORKER_PROMPT_FILE` | repo `examples/scheduled-task-prompt.zh.md` | Prompt used by session-mode automations. |
+| `ACCIO_BRIDGE_EXPERT_AUTOMATIONS` | unset | JSON map of `expert_id` → automation id for gateway mode. |
+| `ACCIO_BRIDGE_AGENT_ID` | unset | Fixed automation agent; mismatched expert is rejected. |
+| `ACCIO_BRIDGE_EXPERTS_FILE` | `<home>/experts.json` | Expert registry cache path. |

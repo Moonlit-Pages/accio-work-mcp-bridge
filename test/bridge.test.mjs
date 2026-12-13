@@ -211,7 +211,8 @@ test('two MCP client processes share one queue end to end', async () => {
     ]) {
       assert.ok(names.includes(required), `missing tool ${required}`);
     }
-    assert.equal(names.length, 11);
+    assert.equal(names.length, 12);
+    assert.ok(names.includes('accio_resolve_expert'));
 
     const health = await orchestrator.call('accio_health');
     assert.equal(health.isError, false);

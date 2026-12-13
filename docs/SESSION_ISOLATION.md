@@ -43,23 +43,23 @@ Use the same conversation only when all of these hold:
 
 If any of these is missing, ask the user before dispatching.
 
-### Current bridge limitation
+### Dispatcher modes
 
-`ACCIO_BRIDGE_DISPATCH_MODE=gateway` triggers one preconfigured automation id. That
-automation may be bound to an **existing conversation**. The dispatcher is a wake-up
-mechanism, not a session factory.
+`ACCIO_BRIDGE_DISPATCH_MODE=session` is the session factory for new tasks: it creates a new
+conversation for the selected `expert_id`, creates a one-off automation bound to it, and
+runs it. Use it for new tasks.
+
+`ACCIO_BRIDGE_DISPATCH_MODE=gateway` only wakes one preconfigured automation. That
+automation may be bound to an **existing conversation**, so it is for continuations or for
+an expert-specific mapping, not for arbitrary new tasks.
 
 Consequences:
 
-- For a **new task**, do not point the dispatcher at a fixed-conversation automation.
-  Create a new conversation and a new automation (or run in the new chat), then trigger it.
+- For a **new task**, use session mode or create a new conversation and a new automation
+  first. Do not point a fixed-conversation trigger at it.
 - If that is not possible, report the limitation and ask. The periodic automation must not
   be allowed to silently claim an unrelated new task in an old conversation.
 - For a **continuation**, a fixed-conversation automation is appropriate and preferred.
-
-A future P2 dispatcher can create a conversation with
-`POST /conversation` and a one-off automation per task. Until then, session creation is an
-explicit orchestration step, not an implicit side effect.
 
 ## Prompt and task fields
 

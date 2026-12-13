@@ -44,8 +44,24 @@ Never put unrelated tasks or independent acceptance criteria in one conversation
 Preserve identifiers, paths, commands and `@file` references exactly.
 
 If a new conversation cannot be created, state the limitation and the recommended
-alternative; do not silently reuse an old conversation. A fixed-conversation dispatcher
-automation is a wake-up mechanism, not a session factory.
+alternative; do not silently reuse an old conversation. A fixed-conversation gateway
+automation is a wake-up mechanism, not a session factory; use session mode for new tasks.
+
+## Expert routing for Accio Work
+
+Before submitting to `accio-work-bridge`:
+
+1. Call `accio_resolve_expert` with the task's title, goal, platform and key constraints.
+2. If `recommended` is non-null and the user did not name another expert, use its exact
+   `expert_id`.
+3. If `ambiguous` is true, show the candidates and ask the user. Do not guess.
+4. If the user names an expert that is missing from the registry, say it is not installed
+   in the current Accio space; do not substitute another expert.
+5. Preserve any exact skill identifier in `required_skill` and in the task brief.
+6. Use `ACCIO_BRIDGE_DISPATCH_MODE=session` for new tasks so the selected expert gets a new
+   conversation; gateway mode needs an `expert_automations` mapping.
+
+See `docs/EXPERT_ROUTING.md` for the full policy.
 
 See `docs/SESSION_ISOLATION.md` for the full policy and audit checklist.
 ```

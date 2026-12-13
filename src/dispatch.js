@@ -1,10 +1,13 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 import { debugEnabled, resolveBridgeHome } from './config.js';
 import { basicAuthHeader, findAccioGateway } from './accio-gateway.js';
 
 const DEFAULT_TIMEOUT_MS = 10_000;
+const PROJECT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const DEFAULT_WORKER_PROMPT = path.join(PROJECT_ROOT, 'examples', 'scheduled-task-prompt.zh.md');
 
 function parseJsonObject(value) {
   if (value === undefined || value === null || value === '') return null;
@@ -84,6 +87,46 @@ export function loadDispatchConfig(env = process.env) {
       null,
     webhookBody:
       env.ACCIO_BRIDGE_WEBHOOK_BODY ?? fileConfig.webhook_body ?? fileConfig.webhookBody ?? null,
+    agentId: env.ACCIO_BRIDGE_AGENT_ID ?? fileConfig.agent_id ?? fileConfig.agentId ?? null,
+    expertAutomations:
+      parseJsonObject(env.ACCIO_BRIDGE_EXPERT_AUTOMATIONS) ??
+      fileConfig.expert_automations ??
+      fileConfig.expertAutomations ??
+      {},
+    workerPromptFile: path.resolve(
+      env.ACCIO_BRIDGE_WORKER_PROMPT_FILE ??
+        fileConfig.worker_prompt_file ??
+        fileConfig.workerPromptFile ??
+        DEFAULT_WORKER_PROMPT
+    ),
+    conversationPrefix:
+      env.ACCIO_BRIDGE_CONVERSATION_PREFIX ??
+      fileConfig.conversation_prefix ??
+      fileConfig.conversationPrefix ??
+      'Bridge task',
+    automationPrefix:
+      env.ACCIO_BRIDGE_AUTOMATION_PREFIX ??
+      fileConfig.automation_prefix ??
+      fileConfig.automationPrefix ??
+      'Bridge Worker',
+    sessionTimeoutSeconds: Math.max(
+      60,
+      Number(
+        env.ACCIO_BRIDGE_SESSION_TIMEOUT_SECONDS ??
+          fileConfig.session_timeout_seconds ??
+          fileConfig.sessionTimeoutSeconds ??
+          1800
+      ) || 1800
+    ),
+    sessionTtlMs: Math.max(
+      60_000,
+      Number(
+        env.ACCIO_BRIDGE_SESSION_TTL_MS ??
+          fileConfig.session_ttl_ms ??
+          fileConfig.sessionTtlMs ??
+          2 * 60 * 60 * 1000
+      ) || 2 * 60 * 60 * 1000
+    ),
     timeoutMs: Math.max(
       1000,
       Number(
@@ -102,8 +145,190 @@ function shortError(error) {
   return String(error?.message ?? error).slice(0, 500);
 }
 
+async function postJson(fetchImpl, url, headers, body, timeoutMs) {
+  const response = await fetchImpl(url, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify(body ?? {}),
+    signal: AbortSignal.timeout(timeoutMs)
+  });
+  const text = await response.text();
+  let parsed = null;
+  try {
+    parsed = text ? JSON.parse(text) : null;
+  } catch {
+    parsed = null;
+  }
+  return { ok: response.ok, status: response.status, body: parsed };
+}
+
+async function dispatchViaSession(config, task, { fetchImpl, reason }) {
+  const expertId = task?.metadata?.expert_id;
+  if (!expertId) {
+    return {
+      attempted: true,
+      ok: false,
+      mode: 'session',
+      error: 'expert_id is required for session dispatch; call accio_resolve_expert first'
+    };
+  }
+
+  const discovered = findAccioGateway();
+  const url = (config.gatewayUrl ?? discovered?.url ?? '').replace(/\/$/, '');
+  const username = config.gatewayUsername ?? discovered?.username ?? 'phoenix';
+  const password = config.gatewayPassword ?? discovered?.password ?? '';
+  if (!url) {
+    return {
+      attempted: true,
+      ok: false,
+      mode: 'session',
+      error: 'Accio gateway URL is not configured and no gateway-cli.json was found'
+    };
+  }
+  if (!password) {
+    return {
+      attempted: true,
+      ok: false,
+      mode: 'session',
+      error: 'Accio gateway credentials are not configured'
+    };
+  }
+  if (!fs.existsSync(config.workerPromptFile)) {
+    return {
+      attempted: true,
+      ok: false,
+      mode: 'session',
+      error: `Worker prompt file not found: ${config.workerPromptFile}`
+    };
+  }
+
+  const headers = {
+    'content-type': 'application/json',
+    authorization: basicAuthHeader(username, password)
+  };
+  const prompt = fs.readFileSync(config.workerPromptFile, 'utf8');
+  const started = Date.now();
+
+  const conversationName = `${config.conversationPrefix} ${task.id} ${task.title ?? ''}`
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 120);
+  const conversation = await postJson(
+    fetchImpl,
+    `${url}/conversation`,
+    headers,
+    {
+      name: conversationName,
+      type: 'dm',
+      agentId: expertId,
+      from: 'desktop',
+      metadata: {
+        bridge_task_id: task.id,
+        expert_id: expertId,
+        expert_name: task.metadata?.expert_name ?? null
+      }
+    },
+    config.timeoutMs
+  );
+  const conversationId = conversation.body?.data?.id;
+  if (!conversation.ok || !conversationId) {
+    return {
+      attempted: true,
+      ok: false,
+      mode: 'session',
+      expert_id: expertId,
+      http_status: conversation.status,
+      error: conversation.body?.error ?? 'Failed to create Accio conversation'
+    };
+  }
+
+  const automation = await postJson(
+    fetchImpl,
+    `${url}/automations`,
+    headers,
+    {
+      name: `${config.automationPrefix} ${task.id}`.slice(0, 160),
+      enabled: true,
+      deleteAfterRun: false,
+      catchUp: false,
+      sessionHistoryMode: 'conversation',
+      timeoutSeconds: config.sessionTimeoutSeconds,
+      target: { type: 'conversation', conversationId },
+      agentId: expertId,
+      payloadKind: 'agent',
+      schedule: { kind: 'at', atMs: Date.now() + config.sessionTtlMs },
+      prompt
+    },
+    config.timeoutMs
+  );
+  const automationId = automation.body?.data?.id;
+  if (!automation.ok || !automationId) {
+    return {
+      attempted: true,
+      ok: false,
+      mode: 'session',
+      expert_id: expertId,
+      conversation_id: conversationId,
+      http_status: automation.status,
+      error: automation.body?.error ?? 'Failed to create Accio automation'
+    };
+  }
+
+  const run = await postJson(
+    fetchImpl,
+    `${url}/automations/${encodeURIComponent(automationId)}/run`,
+    headers,
+    {},
+    config.timeoutMs
+  );
+
+  return {
+    attempted: true,
+    ok: run.ok && run.body?.success !== false,
+    mode: 'session',
+    expert_id: expertId,
+    conversation_id: conversationId,
+    automation_id: automationId,
+    http_status: run.status,
+    duration_ms: Date.now() - started,
+    ...(run.ok && run.body?.success !== false
+      ? {}
+      : { error: run.body?.error ?? `Gateway returned HTTP ${run.status}` }),
+    reason
+  };
+}
+
 async function dispatchViaGateway(config, task, { fetchImpl, reason }) {
-  if (!config.automationId) {
+  let automationId = config.automationId;
+  const expertId = task?.metadata?.expert_id;
+  if (expertId) {
+    const mapped = config.expertAutomations?.[expertId];
+    if (mapped) {
+      automationId = mapped;
+    } else if (config.agentId) {
+      if (config.agentId !== expertId) {
+        return {
+          attempted: true,
+          ok: false,
+          mode: 'gateway',
+          expert_id: expertId,
+          error:
+            'Selected expert does not match the fixed automation agent; configure expert_automations or use session mode'
+        };
+      }
+    } else if (automationId) {
+      return {
+        attempted: true,
+        ok: false,
+        mode: 'gateway',
+        expert_id: expertId,
+        error:
+          'Selected expert has no automation mapping; configure expert_automations or use session mode'
+      };
+    }
+  }
+
+  if (!automationId) {
     return {
       attempted: true,
       ok: false,
@@ -134,7 +359,7 @@ async function dispatchViaGateway(config, task, { fetchImpl, reason }) {
     };
   }
 
-  const endpoint = `${url}/automations/${encodeURIComponent(config.automationId)}/run`;
+  const endpoint = `${url}/automations/${encodeURIComponent(automationId)}/run`;
   const started = Date.now();
   const response = await fetchImpl(endpoint, {
     method: 'POST',
@@ -158,7 +383,8 @@ async function dispatchViaGateway(config, task, { fetchImpl, reason }) {
     attempted: true,
     ok,
     mode: 'gateway',
-    automation_id: config.automationId,
+    automation_id: automationId,
+    expert_id: expertId ?? null,
     http_status: response.status,
     duration_ms: Date.now() - started,
     ...(ok ? {} : { error: body?.error ?? `Gateway returned HTTP ${response.status}` }),
@@ -184,6 +410,7 @@ async function dispatchViaWebhook(config, task, { fetchImpl, reason }) {
     event: 'task_submitted',
     task_id: task?.id ?? null,
     title: task?.title ?? null,
+    expert_id: task?.metadata?.expert_id ?? null,
     reason
   };
   const body =
@@ -238,6 +465,9 @@ export async function dispatchTask(task, options = {}) {
   }
 
   try {
+    if (config.mode === 'session' || config.mode === 'gateway_session') {
+      return await dispatchViaSession(config, task, { fetchImpl, reason });
+    }
     if (config.mode === 'gateway') {
       return await dispatchViaGateway(config, task, { fetchImpl, reason });
     }
