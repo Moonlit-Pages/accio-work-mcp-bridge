@@ -108,7 +108,7 @@ Tested on Windows 11 with Accio Work 0.41.2 and OpenCode 2.5.1 (Node 24.13).
 ## Quick start
 
 ```bash
-git clone https://github.com/your-name/accio-work-bridge.git
+git clone https://github.com/Moonlit-Pages/accio-work-bridge.git
 cd accio-work-bridge
 
 node src/cli.js doctor      # Node version, DB integrity, queue health

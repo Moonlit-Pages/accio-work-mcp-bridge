@@ -25,4 +25,4 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Five integration tests, including two independent MCP client processes.
 - GitHub Actions test workflow for Node 22 and 24.
 
-[1.0.0]: https://github.com/your-name/accio-work-bridge/releases/tag/v1.0.0
+[1.0.0]: https://github.com/Moonlit-Pages/accio-work-bridge/releases/tag/v1.0.0

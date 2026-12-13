@@ -108,7 +108,7 @@ stateDiagram-v2
 ## 快速开始
 
 ```bash
-git clone https://github.com/your-name/accio-work-bridge.git
+git clone https://github.com/Moonlit-Pages/accio-work-bridge.git
 cd accio-work-bridge
 
 node src/cli.js doctor      # 检查 Node 版本、数据库完整性和队列状态

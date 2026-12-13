@@ -39,5 +39,13 @@
     "task-queue",
     "orchestration"
   ],
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Moonlit-Pages/accio-work-bridge.git"
+  },
+  "homepage": "https://github.com/Moonlit-Pages/accio-work-bridge#readme",
+  "bugs": {
+    "url": "https://github.com/Moonlit-Pages/accio-work-bridge/issues"
+  },
   "license": "MIT"
 }
