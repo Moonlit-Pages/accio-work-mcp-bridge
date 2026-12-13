@@ -17,9 +17,9 @@ Project config: `opencode.jsonc` in the project root (takes precedence for that 
         "type": "local",
         "command": [
           "C:\\Program Files\\nodejs\\node.exe",
-          "C:\\Users\\you\\accio-work-bridge\\src\\server.js"
+          "C:\\Users\\you\\accio-work-mcp-bridge\\src\\server.js"
         ],
-        "cwd": "C:\\Users\\you\\accio-work-bridge",
+        "cwd": "C:\\Users\\you\\accio-work-mcp-bridge",
         "enabled": true,
         "environment": {
           "ACCIO_BRIDGE_HOME": "C:\\Users\\you\\.accio-work-bridge"

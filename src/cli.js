@@ -42,19 +42,19 @@ function parseFlags(args) {
 }
 
 function printHelp() {
-  const text = `accio-work-bridge ${VERSION}
+  const text = `accio-work-mcp-bridge ${VERSION}
 
 Usage:
-  accio-work-bridge                  Start the MCP stdio server (default).
-  accio-work-bridge serve            Start the MCP stdio server.
-  accio-work-bridge init             Create the database and print paths.
-  accio-work-bridge summary          Print queue counts and previews.
-  accio-work-bridge list             List tasks. Options: --status, --worker, --limit, --offset, --json
-  accio-work-bridge show <task_id>   Show one task. Options: --events, --json
-  accio-work-bridge doctor           Check Node, database integrity and queue health.
-  accio-work-bridge config           Print MCP config snippets for this machine.
-  accio-work-bridge --version        Print version.
-  accio-work-bridge --help           Show this help.
+  accio-work-mcp-bridge              Start the MCP stdio server (default).
+  accio-work-mcp-bridge serve        Start the MCP stdio server.
+  accio-work-mcp-bridge init         Create the database and print paths.
+  accio-work-mcp-bridge summary      Print queue counts and previews.
+  accio-work-mcp-bridge list         List tasks. Options: --status, --worker, --limit, --offset, --json
+  accio-work-mcp-bridge show <task_id>  Show one task. Options: --events, --json
+  accio-work-mcp-bridge doctor       Check Node, database integrity and queue health.
+  accio-work-mcp-bridge config       Print MCP config snippets for this machine.
+  accio-work-mcp-bridge --version    Print version.
+  accio-work-mcp-bridge --help       Show this help.
 
 Environment:
   ACCIO_BRIDGE_HOME   Data directory (default: ~/.accio-work-bridge)
@@ -68,7 +68,7 @@ function checkNodeVersion() {
   const [major, minor] = process.versions.node.split('.').map(Number);
   if (major < 22 || (major === 22 && minor < 13)) {
     process.stderr.write(
-      `accio-work-bridge requires Node.js >= 22.13.0 (found ${process.version}).\n` +
+      `accio-work-mcp-bridge requires Node.js >= 22.13.0 (found ${process.version}).\n` +
         'The built-in node:sqlite module is unavailable in older versions.\n'
     );
     process.exit(1);
@@ -148,7 +148,7 @@ async function commandList({ flags }) {
 async function commandShow({ flags, positional }) {
   const taskId = positional[0];
   if (!taskId) {
-    process.stderr.write('Usage: accio-work-bridge show <task_id> [--events] [--json]\n');
+    process.stderr.write('Usage: accio-work-mcp-bridge show <task_id> [--events] [--json]\n');
     process.exit(2);
   }
   const store = await openStore();

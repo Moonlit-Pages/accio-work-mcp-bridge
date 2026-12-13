@@ -6,7 +6,7 @@ This guide connects Accio Work as the worker. OpenCode is covered in [OPENCODE_S
 
 - Accio Work desktop running on the same machine as the bridge.
 - Node.js >= 22.13 installed. Accio does not need Node on `PATH`; the config uses an absolute path.
-- This repository checked out somewhere stable, for example `C:\Users\you\accio-work-bridge`.
+- This repository checked out somewhere stable, for example `C:\Users\you\accio-work-mcp-bridge`.
 
 Get the exact values for your machine:
 
@@ -26,7 +26,7 @@ Menu labels vary slightly between Accio versions; look for **MCP**, **Connectors
    - **Name:** `accio-work-bridge`
    - **Type:** Local / stdio
    - **Command:** `C:\Program Files\nodejs\node.exe` (use the `node` value from `config`)
-   - **Arguments:** `C:\Users\you\accio-work-bridge\src\server.js`
+   - **Arguments:** `C:\Users\you\accio-work-mcp-bridge\src\server.js`
    - **Environment:**
      ```
      ACCIO_BRIDGE_HOME=C:\Users\you\.accio-work-bridge
@@ -37,7 +37,7 @@ Menu labels vary slightly between Accio versions; look for **MCP**, **Connectors
 If your Accio version has only a single “command” field, enter:
 
 ```text
-"C:\Program Files\nodejs\node.exe" "C:\Users\you\accio-work-bridge\src\server.js"
+"C:\Program Files\nodejs\node.exe" "C:\Users\you\accio-work-mcp-bridge\src\server.js"
 ```
 
 ## Option B: register through Accio's local gateway
@@ -70,10 +70,16 @@ Notes:
 
 ### From Accio
 
-Ask the Accio agent:
+Ask the Accio agent in a normal chat:
 
 ```text
 Call the accio_health tool and show the result.
+```
+
+In an automation session, use the Host wrapper instead:
+
+```json
+{ "action": "mcp", "server": "accio-work-bridge", "name": "accio_health", "arguments": {} }
 ```
 
 The response must include:
@@ -101,22 +107,24 @@ node src/cli.js summary
 The worker is driven by an Accio recurring task. Each run is a short, bounded agent session.
 
 1. In Accio Work, open **Scheduled tasks / 定时任务**.
-2. Create a task that repeats every 10 minutes (start here; 5 minutes is also fine).
+2. Create a task with a **30-minute fallback cadence**. Accio supports minute-level schedules and `*/5` cron, but warns that intervals below 30 minutes consume more credits. Use a webhook trigger or **Run now** for low latency.
 3. Paste the prompt from [examples/scheduled-task-prompt.zh.md](../examples/scheduled-task-prompt.zh.md) or [examples/scheduled-task-prompt.en.md](../examples/scheduled-task-prompt.en.md).
-4. Make sure the session has the bridge tools enabled. If Accio asks for tool approval, allow the `accio_*` tools for this task.
-5. Run it once manually. With an empty queue it should call `accio_claim_task`, receive `task: null`, and stop.
+4. Automation sessions reach custom MCP tools through the Host tool `mcp_call`, not by direct `accio_*` tool names. The prompt performs `mcp_call {action:"search", keyword:"accio_claim_task"}` once, then `mcp_call {action:"mcp", server:"accio-work-bridge", name:"...", arguments:{...}}`.
+5. Run it once manually. With an empty queue it should claim `task: null` and stop.
 
 Recommended settings:
 
 | Setting | Value | Why |
 | --- | --- | --- |
-| Cadence | 10 minutes | Enough for most desktop jobs without wasting runs. |
+| Cadence | 30 minutes | Cost-safe fallback; Accio warns below 30 minutes. |
+| Immediate trigger | Webhook or Run now | Avoids waiting for the next slot; webhook is supported since Accio 0.40.0. |
 | Tasks per run | 1 | Keeps leases and artifact review simple. |
 | Approval mode | Ask for risky actions, auto-allow bridge reads | The bridge is read-mostly for the orchestrator; worker actions still need normal Accio approvals. |
 | Workspace | The path in the task brief | Prevent accidental edits outside the intended repo. |
 
 ### What the prompt enforces
 
+- Reach the bridge through `mcp_call` and confirm the server name if discovery is ambiguous.
 - Claim exactly one task, or stop when `task: null`.
 - Never invent a task or a result.
 - Send a heartbeat every few minutes for long work.

@@ -1,4 +1,4 @@
-# Accio Work Bridge
+# Accio Work MCP Bridge
 
 一个**零依赖、纯本地**的 MCP 任务队列，让 **OpenCode / Codex** 把工作下发给 **Accio Work**，并对执行结果做独立审核。
 
@@ -7,6 +7,8 @@ Accio Work 已经支持自定义 MCP Server 和定时任务。本项目把这两
 - 编排方（OpenCode / Codex）下发任务，稍后独立审核结果。
 - Accio Work 在每次定时任务运行时领取任务、汇报进度、执行并提交结果。
 - 两个 Agent 通过各自的 MCP 进程访问同一个 SQLite 数据库。没有常驻服务、不监听端口、不上传云端。
+
+> **命名说明：** 仓库、npm 包和 CLI 已改名为 `accio-work-mcp-bridge`。运行时 MCP Server 标识（`accio-work-bridge`）和默认数据目录（`~/.accio-work-bridge`）保留原名，以兼容已有客户端配置和队列。
 
 [English README](README.md)
 
@@ -108,8 +110,8 @@ stateDiagram-v2
 ## 快速开始
 
 ```bash
-git clone https://github.com/Moonlit-Pages/accio-work-bridge.git
-cd accio-work-bridge
+git clone https://github.com/Moonlit-Pages/accio-work-mcp-bridge.git
+cd accio-work-mcp-bridge
 
 node src/cli.js doctor      # 检查 Node 版本、数据库完整性和队列状态
 npm test                    # 5 个集成测试，包含双 MCP 进程
@@ -131,9 +133,9 @@ node src/cli.js config      # 输出本机绝对路径的 MCP 配置片段
         "type": "local",
         "command": [
           "C:\\Program Files\\nodejs\\node.exe",
-          "C:\\Users\\you\\accio-work-bridge\\src\\server.js"
+          "C:\\Users\\you\\accio-work-mcp-bridge\\src\\server.js"
         ],
-        "cwd": "C:\\Users\\you\\accio-work-bridge",
+        "cwd": "C:\\Users\\you\\accio-work-mcp-bridge",
         "enabled": true,
         "environment": {
           "ACCIO_BRIDGE_HOME": "C:\\Users\\you\\.accio-work-bridge"
@@ -163,7 +165,7 @@ node src/cli.js config      # 输出本机绝对路径的 MCP 配置片段
 4. 参数：
 
    ```text
-   C:\Users\you\accio-work-bridge\src\server.js
+   C:\Users\you\accio-work-mcp-bridge\src\server.js
    ```
 
 5. 环境变量：
@@ -187,10 +189,14 @@ node scripts/register-accio.mjs
 
 ### 3. 创建 Accio 定时任务
 
-在 Accio Work 新建一个周期任务（建议每 10 分钟），提示词直接复制：
+Accio 自动化会话不会把自定义 MCP 工具直接暴露为 `accio_*` 工具名，而是通过 Host 工具 `mcp_call`（`action: "search"` / `action: "mcp"`）访问。这一点已用 Accio 的自动化工具白名单验证，详见 [docs/ACCIO_INTERFACE_INVESTIGATION.md](docs/ACCIO_INTERFACE_INVESTIGATION.md)。
+
+在 Accio Work 新建一个周期任务，提示词直接复制：
 
 - [examples/scheduled-task-prompt.zh.md](examples/scheduled-task-prompt.zh.md)
 - [examples/scheduled-task-prompt.en.md](examples/scheduled-task-prompt.en.md)
+
+建议使用 **30 分钟兜底周期**。Accio 对低于 30 分钟的周期提示“高频、消耗更多积分”；其调度器支持分钟级和 `*/5` cron，因此 30 分钟是成本安全的默认值，不是硬限制。需要低延迟时，在自动化上开启 **Webhook**，在 `accio_submit_task` 后触发，或使用界面里的 “Run now” 手动触发。当前桥本身还不会自动发 Webhook，这是建议的下一步升级。
 
 提示词要求 Accio：每次最多领取一个任务；执行时定期心跳；完成后提交结果；队列为空就立刻结束。建议先保持“单 Worker、每次一个任务”的保守配置。
 
@@ -243,17 +249,19 @@ OpenCode 不应只读这段文字。它要自己重跑测试、检查 diff，然
 
 更细的设计见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) 和 [docs/PROTOCOL.md](docs/PROTOCOL.md)。
 
+接口证据与升级分析见 [docs/ACCIO_INTERFACE_INVESTIGATION.md](docs/ACCIO_INTERFACE_INVESTIGATION.md)。
+
 ## CLI
 
 ```text
-accio-work-bridge                  启动 MCP stdio 服务（默认）
-accio-work-bridge serve            同上
-accio-work-bridge init             创建数据库并打印路径
-accio-work-bridge summary          队列计数与预览
-accio-work-bridge list             任务列表（--status、--worker、--limit、--json）
-accio-work-bridge show <task_id>   查看单个任务（--events、--json）
-accio-work-bridge doctor           Node / 数据库 / 队列检查
-accio-work-bridge config           输出 MCP 配置片段
+accio-work-mcp-bridge              启动 MCP stdio 服务（默认）
+accio-work-mcp-bridge serve        同上
+accio-work-mcp-bridge init         创建数据库并打印路径
+accio-work-mcp-bridge summary      队列计数与预览
+accio-work-mcp-bridge list         任务列表（--status、--worker、--limit、--json）
+accio-work-mcp-bridge show <task_id>  查看单个任务（--events、--json）
+accio-work-mcp-bridge doctor       Node / 数据库 / 队列检查
+accio-work-mcp-bridge config       输出 MCP 配置片段
 ```
 
 环境变量：

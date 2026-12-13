@@ -1,4 +1,4 @@
-# Accio Work Bridge
+# Accio Work MCP Bridge
 
 A local, zero-dependency MCP task queue that lets **OpenCode / Codex** delegate work to **Accio Work** — and independently review what comes back.
 
@@ -7,6 +7,8 @@ Accio Work can connect custom MCP servers and run scheduled tasks. This project 
 - The orchestrator (OpenCode / Codex) submits a task and later audits the result.
 - Accio Work claims the task on its next scheduled run, reports progress, executes it, and submits the result.
 - Both agents talk to the same SQLite database through separate MCP server processes. No daemon, no open port, no cloud service.
+
+> **Naming:** the repository, npm package and CLI are named `accio-work-mcp-bridge`. The runtime MCP server identifier (`accio-work-bridge`) and the default data directory (`~/.accio-work-bridge`) keep their original names for compatibility with existing client configs and queues.
 
 [中文说明](README.zh-CN.md)
 
@@ -108,8 +110,8 @@ Tested on Windows 11 with Accio Work 0.41.2 and OpenCode 2.5.1 (Node 24.13).
 ## Quick start
 
 ```bash
-git clone https://github.com/Moonlit-Pages/accio-work-bridge.git
-cd accio-work-bridge
+git clone https://github.com/Moonlit-Pages/accio-work-mcp-bridge.git
+cd accio-work-mcp-bridge
 
 node src/cli.js doctor      # Node version, DB integrity, queue health
 npm test                    # 5 integration tests, including two MCP processes
@@ -131,9 +133,9 @@ Add this to `~/.config/opencode/opencode.jsonc` (or a project-level `opencode.js
         "type": "local",
         "command": [
           "C:\\Program Files\\nodejs\\node.exe",
-          "C:\\Users\\you\\accio-work-bridge\\src\\server.js"
+          "C:\\Users\\you\\accio-work-mcp-bridge\\src\\server.js"
         ],
-        "cwd": "C:\\Users\\you\\accio-work-bridge",
+        "cwd": "C:\\Users\\you\\accio-work-mcp-bridge",
         "enabled": true,
         "environment": {
           "ACCIO_BRIDGE_HOME": "C:\\Users\\you\\.accio-work-bridge"
@@ -163,7 +165,7 @@ See [docs/OPENCODE_SETUP.md](docs/OPENCODE_SETUP.md) for workflow guidance and a
 4. Arguments:
 
    ```text
-   C:\Users\you\accio-work-bridge\src\server.js
+   C:\Users\you\accio-work-mcp-bridge\src\server.js
    ```
 
 5. Environment:
@@ -187,10 +189,14 @@ Full walkthrough: [docs/ACCIO_SETUP.md](docs/ACCIO_SETUP.md).
 
 ### 3. Create the scheduled worker task
 
-In Accio Work, create a recurring task (for example every 10 minutes) with the prompt from:
+Accio automation sessions do not expose custom MCP tools under their own names. The prompt therefore uses the Host tool `mcp_call` with `action: "search"` / `action: "mcp"` to reach the bridge. This is verified against Accio's automation tool whitelist (see [docs/ACCIO_INTERFACE_INVESTIGATION.md](docs/ACCIO_INTERFACE_INVESTIGATION.md)).
+
+In Accio Work, create a recurring task with the prompt from:
 
 - [examples/scheduled-task-prompt.zh.md](examples/scheduled-task-prompt.zh.md)
 - [examples/scheduled-task-prompt.en.md](examples/scheduled-task-prompt.en.md)
+
+Use a 30-minute fallback cadence. Accio warns that intervals below 30 minutes consume more credits; its scheduler supports minute-level and `*/5` cron expressions, so 30 minutes is a cost-safe default, not a hard limit. For low latency, enable **Webhook** access on the automation and trigger it after `accio_submit_task`; a manual **Run now** also works. The current bridge does not send the webhook itself; that is the recommended next upgrade.
 
 The prompt tells Accio to claim at most one task, execute it, heartbeat, submit a result, and do nothing when the queue is empty. Keep “one active task per run”; the bridge is deliberately conservative about concurrency.
 
@@ -243,17 +249,19 @@ OpenCode then re-runs the tests itself (not just reading the claim), checks the 
 
 More: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and [docs/PROTOCOL.md](docs/PROTOCOL.md).
 
+Interface evidence and upgrade analysis: [docs/ACCIO_INTERFACE_INVESTIGATION.md](docs/ACCIO_INTERFACE_INVESTIGATION.md).
+
 ## CLI
 
 ```text
-accio-work-bridge                  Start the MCP stdio server (default)
-accio-work-bridge serve            Same
-accio-work-bridge init             Create the database and print paths
-accio-work-bridge summary          Queue counts and previews
-accio-work-bridge list             List tasks (--status, --worker, --limit, --json)
-accio-work-bridge show <task_id>   Show one task (--events, --json)
-accio-work-bridge doctor           Node/database/queue checks
-accio-work-bridge config           Print MCP config snippets
+accio-work-mcp-bridge              Start the MCP stdio server (default)
+accio-work-mcp-bridge serve        Same
+accio-work-mcp-bridge init         Create the database and print paths
+accio-work-mcp-bridge summary      Queue counts and previews
+accio-work-mcp-bridge list         List tasks (--status, --worker, --limit, --json)
+accio-work-mcp-bridge show <task_id>  Show one task (--events, --json)
+accio-work-mcp-bridge doctor       Node/database/queue checks
+accio-work-mcp-bridge config       Print MCP config snippets
 ```
 
 Environment:

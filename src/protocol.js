@@ -12,7 +12,7 @@ import { buildTools } from './tools.js';
 
 const SUPPORTED_PROTOCOL_VERSIONS = ['2025-06-18', '2025-03-26', '2024-11-05', '2024-10-07'];
 
-const INSTRUCTIONS = `Accio Work Bridge is a shared task queue on this computer.
+const INSTRUCTIONS = `Accio Work MCP Bridge is a shared task queue on this computer.
 
 Roles:
 - Orchestrator (OpenCode / Codex): accio_submit_task -> accio_get_status / accio_get_result -> accio_review_task.
@@ -114,7 +114,7 @@ export function createBridgeServer(options = {}) {
             },
             serverInfo: {
               name: SERVER_NAME,
-              title: 'Accio Work Bridge',
+              title: 'Accio Work MCP Bridge',
               version: VERSION
             },
             instructions: INSTRUCTIONS

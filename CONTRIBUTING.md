@@ -1,6 +1,6 @@
 # Contributing
 
-Thanks for improving Accio Work Bridge.
+Thanks for improving Accio Work MCP Bridge.
 
 ## Ground rules
 

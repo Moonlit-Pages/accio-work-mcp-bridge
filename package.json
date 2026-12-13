@@ -1,10 +1,10 @@
 {
-  "name": "accio-work-bridge",
-  "version": "1.0.0",
+  "name": "accio-work-mcp-bridge",
+  "version": "1.0.1",
   "description": "A local MCP task bridge between Accio Work (worker) and OpenCode / Codex (orchestrator).",
   "type": "module",
   "bin": {
-    "accio-work-bridge": "src/cli.js"
+    "accio-work-mcp-bridge": "src/cli.js"
   },
   "main": "src/server.js",
   "engines": {
@@ -41,11 +41,11 @@
   ],
   "repository": {
     "type": "git",
-    "url": "https://github.com/Moonlit-Pages/accio-work-bridge.git"
+    "url": "https://github.com/Moonlit-Pages/accio-work-mcp-bridge.git"
   },
-  "homepage": "https://github.com/Moonlit-Pages/accio-work-bridge#readme",
+  "homepage": "https://github.com/Moonlit-Pages/accio-work-mcp-bridge#readme",
   "bugs": {
-    "url": "https://github.com/Moonlit-Pages/accio-work-bridge/issues"
+    "url": "https://github.com/Moonlit-Pages/accio-work-mcp-bridge/issues"
   },
   "license": "MIT"
 }

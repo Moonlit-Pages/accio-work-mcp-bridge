@@ -6,7 +6,7 @@
     "C:\\Program Files\\nodejs\\node.exe"
   ],
   "args": [
-    "C:\\Users\\you\\accio-work-bridge\\src\\server.js"
+    "C:\\Users\\you\\accio-work-mcp-bridge\\src\\server.js"
   ],
   "environment": {
     "ACCIO_BRIDGE_HOME": "C:\\Users\\you\\.accio-work-bridge"
