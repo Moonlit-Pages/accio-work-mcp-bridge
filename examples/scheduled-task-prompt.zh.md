@@ -17,6 +17,8 @@
    ```
    从搜索结果确认 server 名称（通常是 `accio-work-bridge`）后，再用 `action: "mcp"` 重试。
 
+   如果当前工具列表没有 `mcp_call`，改用 `bash` 执行 `accio-mcp-cli call --server accio-work-bridge <tool> --json '<arguments>'`，参数与上面 `arguments` 相同。
+
 2. `mcp_call` 的返回值是文本，解析其中的 JSON。如果 `task` 为 `null`：只回复 `NO_TASK`，立即结束本轮。不要创建任务，不要猜测用户想做什么。
 
 3. 如果领到任务：

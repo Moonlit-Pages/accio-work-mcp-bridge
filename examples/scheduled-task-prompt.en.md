@@ -17,6 +17,8 @@ In this run, do exactly one thing: claim one task and complete it.
    ```
    Confirm the server name in the result (normally `accio-work-bridge`), then retry with `action: "mcp"`.
 
+   If `mcp_call` is not in your tool list, use `bash` with `accio-mcp-cli call --server accio-work-bridge <tool> --json '<arguments>'`; the arguments are the same as above.
+
 2. `mcp_call` returns text. Parse the JSON inside it. If `task` is `null`: reply only `NO_TASK` and end the run immediately. Do not create your own task and do not guess what the user wants.
 
 3. If you received a task:

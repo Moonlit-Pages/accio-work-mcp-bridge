@@ -31,9 +31,10 @@ The goal was to decide whether the current
   it is not proof that a private or future API cannot exist.
 - Route strings come from the bundled `app.asar`. They are implementation evidence, not a
   promise of API stability.
-- No actual automation was executed, because that would create a job and consume the
-  user's account credits. The automation tool whitelist and route schemas were read
-  directly instead.
+- Automation tool access was verified with a **live automation run** on 2026-12-13:
+  Accio 0.41.2 + 国际站生意助手 optimized product `1602019715292` through the bridge.
+  The agent used the `accio-mcp-cli` fallback for some calls; both `mcp_call` and the
+  CLI path are now documented.
 
 ## 1. Official ACP, A2A, REST API, SDK, CLI
 
@@ -166,7 +167,7 @@ It does **not** contain `accio_claim_task` or the other bridge tools by name. Th
 automation agent must use `mcp_call` to discover and invoke them.
 
 This does not change the bridge's tools or SQLite queue. It changes the **prompt** and
-documentation. The 1.0.1 prompt now does:
+documentation. The 1.1.0 prompt now does:
 
 ```json
 { "action": "search", "keyword": "accio_claim_task" }
@@ -276,7 +277,7 @@ Building a bridge is justified; the current one is the only direct implementatio
 | Exception handling | `accio_report_error`, retryable, lease expiry, cancel | Complete |
 | Deduplication | `idempotency_key` + unique index | Complete |
 | Independent review | `accio_review_task`, self-review guard | Complete |
-| Automation tool access | Prompt used direct `accio_*` names | **Gap — fixed in 1.0.1 with `mcp_call`** |
+| Automation tool access | Prompt used direct `accio_*` names | **Gap — fixed in 1.1.0 with `mcp_call` + CLI fallback** |
 | Low-latency wake-up | Optional gateway/webhook dispatcher (1.1.0) | Implemented; periodic fallback remains |
 | Session continuation | `parent_id` follow-up tasks | Partial by design; live conversation resume not implemented |
 | Cost-safe cadence | Docs recommended 10 minutes | **Changed to 30-minute fallback** |
@@ -298,11 +299,14 @@ A Python + MCP SDK rewrite would add a runtime and dependencies without improvin
 integration. The brief's Python suggestion applies only if a custom bridge is needed; it
 does not mandate Python.
 
-### P0 — already applied in 1.0.1
+### P0 — applied in 1.0.1 / 1.1.0
 
-1. Scheduled-task prompts use `mcp_call` with `action: "search"` / `"mcp"`.
+1. Scheduled-task prompts use `mcp_call` with `action: "search"` / `"mcp"`, with a
+   `bash` + `accio-mcp-cli` fallback if the Host tool is not exposed.
 2. Documentation recommends a 30-minute fallback and explains the credit warning.
 3. README/Docs distinguish the official custom-MCP path from the internal Gateway helper.
+4. Prompt files contain only the execution body, so Accio does not mistake a usage header
+   for a request to create another automation.
 
 ### P1 — implemented in 1.1.0
 
@@ -329,9 +333,11 @@ Accio release changes the automation tool list.
 
 ## 9. Remaining uncertainty
 
-- A real scheduled automation was **not executed** during this investigation; it would
-  create a job and consume credits. The `mcp_call` conclusion comes from the automation
-  tool whitelist and route schema, not from a live agent turn.
+- Live validation covered one product and one skill (`alibaba-product-optimization`).
+  Other skills, team conversations, and store configurations may behave differently.
+- The live run used `accio-mcp-cli` as a fallback for parts of the bridge interaction;
+  `mcp_call` was available in the automation whitelist but was not consistently selected
+  by the model. The prompt now documents both paths.
 - Accio's UI may impose account-specific limits below the generic minute-level support.
 - The local Gateway is internal; route names can change without notice.
 - No public A2A/ACP endpoint was found, but a private or future API cannot be ruled out.

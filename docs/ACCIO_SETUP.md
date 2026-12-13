@@ -109,7 +109,7 @@ The worker is driven by an Accio recurring task. Each run is a short, bounded ag
 1. In Accio Work, open **Scheduled tasks / 定时任务**.
 2. Create a task with a **30-minute fallback cadence**. Accio supports minute-level schedules and `*/5` cron, but warns that intervals below 30 minutes consume more credits. Use a webhook trigger or **Run now** for low latency.
 3. Paste the prompt from [examples/scheduled-task-prompt.zh.md](../examples/scheduled-task-prompt.zh.md) or [examples/scheduled-task-prompt.en.md](../examples/scheduled-task-prompt.en.md). The file contains **only** the automation prompt; do not prepend a title or usage note, or the agent may interpret it as a request to create another scheduled task.
-4. Automation sessions reach custom MCP tools through the Host tool `mcp_call`, not by direct `accio_*` tool names. The prompt performs `mcp_call {action:"search", keyword:"accio_claim_task"}` once, then `mcp_call {action:"mcp", server:"accio-work-bridge", name:"...", arguments:{...}}`.
+4. Automation sessions reach custom MCP tools through the Host tool `mcp_call`, not by direct `accio_*` tool names. The prompt performs `mcp_call {action:"search", keyword:"accio_claim_task"}` once, then `mcp_call {action:"mcp", server:"accio-work-bridge", name:"...", arguments:{...}}`. If `mcp_call` is unavailable, the same prompt allows `bash` + `accio-mcp-cli call --server accio-work-bridge ...`.
 5. Run it once manually. With an empty queue it should claim `task: null` and stop.
 
 Recommended settings:
