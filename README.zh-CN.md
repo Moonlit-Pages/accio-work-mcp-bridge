@@ -22,6 +22,8 @@ Agent 之间的交接通常停留在对话里：一个 Agent 写一段话，另�
 - **强制独立审核**：审核者必须不同于执行者。
 - **自包含任务书**：Worker 拿到的是完整指令和验收标准，而不是编排方的私有上下文。
 
+![Accio Work MCP Bridge](./assets/accio-bridge-cn.png)
+
 ## 架构
 
 ```mermaid
