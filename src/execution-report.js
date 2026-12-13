@@ -214,16 +214,21 @@ export function summarizeExecutionItems(items) {
 
 function mergeItems(previous, incoming) {
   const merged = [...previous];
-  const indexById = new Map();
+  const indexByKey = new Map();
+  const identity = (item) =>
+    item.id
+      ? `id:${item.id}`
+      : `auto:${item.type}|${item.name}|${item.started_at ?? ''}|${item.finished_at ?? ''}`;
   merged.forEach((item, index) => {
-    if (item.id) indexById.set(item.id, index);
+    indexByKey.set(identity(item), index);
   });
   for (const item of incoming) {
-    if (item.id && indexById.has(item.id)) {
-      merged[indexById.get(item.id)] = item;
+    const key = identity(item);
+    if (indexByKey.has(key)) {
+      merged[indexByKey.get(key)] = item;
     } else {
       merged.push(item);
-      if (item.id) indexById.set(item.id, merged.length - 1);
+      indexByKey.set(key, merged.length - 1);
     }
   }
   return merged;

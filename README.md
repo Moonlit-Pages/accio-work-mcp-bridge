@@ -132,7 +132,8 @@ Workers report the actual tools, plugins, skills, MCP servers and CLIs they used
 ```
 
 - `accio_report_execution` appends items during the run; `accio_submit_result` accepts the same
-  array as `execution_report.items` (or `executions`) and finalizes the report.
+  array as `execution_report.items` (or `executions`) and finalizes the report. Items are
+  merged by `id`, or by `type + name + started_at + finished_at` when no id is supplied.
 - `type` is `tool` / `plugin` / `skill` / `mcp` / `cli` / `other`; `status` is
   `success` / `failed` / `skipped` / `unknown`. Missing timestamps default to the task claim
   and report time.

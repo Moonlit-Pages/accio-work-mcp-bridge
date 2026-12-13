@@ -216,7 +216,8 @@ Required: `task_id`, `claim_token`, `summary`. Optional: `result` (markdown), `a
 Artifact objects may contain `name`, `path`, `url`, `description`, `mime_type`, `bytes`.
 
 `execution_report.items` uses the same item shape as `accio_report_execution`. Final items are
-merged with items reported during the run (by `id`), sanitized again, summarized and finalized
+merged with items reported during the run (by `id`, or by
+`type + name + started_at + finished_at` when no id), sanitized again, summarized and finalized
 with `finalized_at`. If no items are reported, the stored report has `reported: false`,
 `items: []` and a note, so the field is still present and reviewable.
 

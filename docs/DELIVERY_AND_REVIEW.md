@@ -246,7 +246,8 @@ Rules:
   key, credential and authorization values become `[REDACTED]`; long hex strings, JWTs and
   `Bearer` values are scrubbed from names and errors.
 - `accio_report_execution` appends items during execution; `accio_submit_result` merges the
-  final items (by `id`) and finalizes the report.
+  final items (by `id`, or by `type + name + started_at + finished_at` when no id) and
+  finalizes the report.
 - `accio_get_status` returns `execution_report`; the queue summary returns
   `execution_reports` counters. A submission without items stores `reported: false` with a
   note instead of silently omitting the report.

@@ -5,6 +5,16 @@ All notable changes to this project are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.2.4] - 2026-12-13
+
+### Fixed
+
+- Execution reports no longer duplicate items that were reported during the run and
+  resubmitted at completion without an `id`. Items without an `id` are now merged by
+  `type + name + started_at + finished_at`, so the final report keeps one entry per call.
+- Distinct calls to the same tool at different times are still kept separate.
+- Added regression tests for automatic deduplication and same-tool/different-time items.
+
 ## [1.2.3] - 2026-12-13
 
 ### Added

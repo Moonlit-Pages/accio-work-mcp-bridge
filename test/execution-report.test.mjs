@@ -348,6 +348,62 @@ test('missing item timestamps default to ISO claim and report times', async () =
   });
 });
 
+test('items reported during the run are not duplicated at submit without ids', async () => {
+  await withClient('dedupe-auto', async (client) => {
+    const task = await createTask(client, 'Automatic dedupe task');
+    const token = await claimTask(client, task.id);
+    const items = [
+      item({ type: 'skill', name: 'JACC-ALIBABA-PRODUCT-OPTIMIZATION' }),
+      item({ type: 'mcp', name: 'product_query_information' }),
+      item({ type: 'mcp', name: 'optimize_product_detail' }),
+      item({ type: 'mcp', name: 'product_generate_query_task_list' })
+    ];
+
+    const reported = await client.call('accio_report_execution', {
+      task_id: task.id,
+      claim_token: token,
+      items
+    });
+    assert.equal(reported.isError, false, JSON.stringify(reported.payload));
+
+    const submitted = await client.call('accio_submit_result', {
+      task_id: task.id,
+      claim_token: token,
+      summary: 'Same items submitted again without ids.',
+      executions: items
+    });
+    assert.equal(submitted.isError, false, JSON.stringify(submitted.payload));
+    const report = submitted.payload.task.execution_report;
+    assert.equal(report.summary.total, 4);
+    assert.equal(report.items.length, 4);
+
+    const sameNameDifferentTime = [
+      item({
+        type: 'mcp',
+        name: 'product_query_information',
+        started_at: '2026-12-13T11:00:00.000Z',
+        finished_at: '2026-12-13T11:00:01.000Z'
+      }),
+      item({
+        type: 'mcp',
+        name: 'product_query_information',
+        started_at: '2026-12-13T11:05:00.000Z',
+        finished_at: '2026-12-13T11:05:01.000Z'
+      })
+    ];
+    const secondTask = await createTask(client, 'Distinct calls task');
+    const secondToken = await claimTask(client, secondTask.id);
+    const secondSubmitted = await client.call('accio_submit_result', {
+      task_id: secondTask.id,
+      claim_token: secondToken,
+      summary: 'Two distinct calls to the same tool.',
+      executions: sameNameDifferentTime
+    });
+    assert.equal(secondSubmitted.isError, false, JSON.stringify(secondSubmitted.payload));
+    assert.equal(secondSubmitted.payload.task.execution_report.items.length, 2);
+  });
+});
+
 test('execution report survives review and is visible on approved tasks', async () => {
   await withClient('reviewed', async (client) => {
     const task = await createTask(client, 'Reviewed execution task');

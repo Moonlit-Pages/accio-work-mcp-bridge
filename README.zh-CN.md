@@ -131,7 +131,8 @@ Worker 汇报本次任务实际使用的 tool、plugin、skill、MCP 和 CLI：
 ```
 
 - `accio_report_execution` 可在执行中追加条目；`accio_submit_result` 用
-  `execution_report.items`（或 `executions`）提交并最终定稿。
+  `execution_report.items`（或 `executions`）提交并最终定稿。条目按 `id` 合并；没有 `id`
+  时按 `type + name + started_at + finished_at` 合并。
 - `type` 为 `tool` / `plugin` / `skill` / `mcp` / `cli` / `other`；`status` 为
   `success` / `failed` / `skipped` / `unknown`。缺少时间时默认使用任务领取时间和报告时间。
 - token、cookie、密钥、凭据和 authorization 值会替换为 `[REDACTED]`；名称和错误中的
