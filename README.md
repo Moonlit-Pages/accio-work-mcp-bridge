@@ -144,6 +144,29 @@ Workers report the actual tools, plugins, skills, MCP servers and CLIs they used
 - A submission without items still gets an explicit report with `reported: false` and a note;
   old tasks without the field remain readable and count as `missing`.
 
+### Execution provenance and evidence
+
+Work that runs outside the Accio worker path must be auditable:
+
+- `accio_record_external_action` records `actor`, `channel` (`bridge` / `cli` / `cdp` / `ui` /
+  `mcp` / `other`), `tool`, `summary`, evidence and an optional `fallback_id`. It sets
+  `execution_provenance` to `external_cli` (or `opencode_fallback`) without changing task
+  status.
+- Publish tasks must have provenance before review. A publish task with no provenance returns
+  `PROVENANCE_REQUIRED`; external CLI execution additionally needs at least one external
+  action; OpenCode fallback needs an authorized/completed fallback.
+- `accio_attach_evidence` attaches screenshots, readbacks or other evidence to a task without
+  changing its status. Capture screenshots with the existing `browse` / `browser` MCP tools,
+  then attach their paths or URLs before review.
+- Publish tasks created with `metadata.require_evidence: true` cannot be approved until at
+  least one evidence item is attached (`EVIDENCE_REQUIRED`).
+- `accio_capabilities` is read-only: it lists the bridge tools plus installed Accio skills,
+  plugins and agents. `accio_read_session` reads a conversation JSONL file read-only,
+  paginated and redacted; it never sends messages.
+- A `pending` task whose last checkpoint is `blocked` is skipped by a generic
+  `accio_claim_task`; claim it explicitly with `task_id` when a human/operator decides to
+  retry it.
+
 ## Tools
 
 Core 8 tools from the original design:
@@ -168,6 +191,10 @@ Extensions:
 | `accio_record_publication_verification` | OpenCode / Codex | Record independent online readback after a publish task; a rejected verification requires human reconciliation. |
 | `accio_report_checkpoint` | Accio Work | Record a process checkpoint (`passed`/`blocked`) such as the JACC pre-publish gate; blocked tasks become visible in status and queue summaries. |
 | `accio_report_execution` | Accio Work | Append actual execution items (tool/plugin/skill/mcp/cli/other) with times, status and a redacted parameter summary. |
+| `accio_record_external_action` | OpenCode / Codex | Audit work performed outside the worker path (CLI/CDP/UI/MCP) with actor, tool, channel, evidence and optional fallback id. |
+| `accio_attach_evidence` | OpenCode / Codex | Attach screenshots, readbacks or artifacts to a task without changing status. |
+| `accio_capabilities` | OpenCode / Codex | Read-only catalog of bridge tools plus installed Accio skills, plugins and agents. |
+| `accio_read_session` | OpenCode / Codex | Read a conversation JSONL file read-only, paginated and redacted. |
 | `accio_submit_late_result` | Accio Work / OpenCode | Record business evidence on a cancelled/failed task without reopening it; use the original token or audited manual reconciliation. |
 | `accio_request_fallback` | OpenCode | Authorize OpenCode fallback only after a rejected/failed delivery, remediation attempts and evidence. |
 | `accio_record_fallback_result` | OpenCode | Record the authorized fallback result and hand it back to Accio; task status is unchanged. |
@@ -269,7 +296,7 @@ See [docs/OPENCODE_SETUP.md](docs/OPENCODE_SETUP.md) for workflow guidance and a
    ACCIO_BRIDGE_HOME=C:\Users\you\.accio-work-bridge
    ```
 
-6. Save and run the built-in connection test. It should report **24 tools**.
+6. Save and run the built-in connection test. It should report **28 tools**.
 
 **Option B — local gateway script (best effort):**
 

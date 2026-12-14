@@ -16,7 +16,7 @@ The server implements MCP over stdio using newline-delimited JSON-RPC 2.0. It is
 | `initialize` | Returns protocol version, capabilities, server info and usage instructions. |
 | `notifications/initialized` | No response. |
 | `ping` | Returns `{}`. |
-| `tools/list` | Returns all 24 tools with JSON Schemas. |
+| `tools/list` | Returns all 28 tools with JSON Schemas. |
 | `tools/call` | Executes a tool. Business failures are returned as `isError: true` with a JSON text payload. |
 | `resources/list` | Empty list. |
 | `resources/templates/list` | Empty list. |
@@ -77,6 +77,10 @@ Business errors are normal MCP tool results:
 | `REVIEW_FAILURE_NOT_ALLOWED` | Failure review on a task that is not failed/cancelled or blocked-pending. |
 | `VERIFICATION_NOT_ALLOWED` | Publication verification on a task that is not an approved/rejected publish task. |
 | `VERIFICATION_ALREADY_RECORDED` | A different publication verification already exists. |
+| `PROVENANCE_REQUIRED` | A publish task lacks execution provenance, external actions or a valid fallback record. |
+| `EVIDENCE_REQUIRED` | A publish task with `metadata.require_evidence=true` has no attached evidence. |
+| `SESSION_NOT_FOUND` | The requested Accio conversation JSONL file was not found. |
+| `SESSION_READ_FAILED` | The Accio conversation file could not be read. |
 | `SELF_REVIEW_FORBIDDEN` | Reviewer equals the claiming worker. |
 | `BRIDGE_BUSY` | SQLite still busy after the timeout; retry. |
 | `PAYLOAD_TOO_LARGE` | Result or brief exceeds `ACCIO_BRIDGE_MAX_RESULT_BYTES`. |
@@ -119,6 +123,9 @@ Optional execution policy:
 `publish_required=true`, and stores `approved_task_id`. `phase=draft` may not set
 `publish_required=true`. `read_only` tasks may not require publication.
 
+For product publish tasks, set `metadata.require_evidence=true` to require at least one
+attached evidence item before review (`EVIDENCE_REQUIRED`).
+
 ### `accio_resolve_expert`
 
 Required: `query` (task title plus goal, platform, artifact and constraints). Optional:
@@ -140,13 +147,13 @@ require session dispatch; gateway mode rejects them.
 
 ### `accio_get_status`
 
-With `task_id`: returns the task, lease countdown, progress, `blocked`/`blocked_reason`, `checkpoint`, `execution_report`, review state and optionally the last 50 events.
+With `task_id`: returns the task, lease countdown, progress, `blocked`/`blocked_reason`, `checkpoint`, `execution_report`, `execution_provenance`, `external_actions`, `evidence`, review state and optionally the last 50 events.
 
 Without `task_id`: returns queue counts, `blocked` count, `execution_reports` summary counts, `late_results`, `fallbacks`, active workers, up to 10 pending tasks, up to 10 tasks awaiting review and the age of the oldest pending task.
 
 `execution_reports` contains `reported`, `missing`, `items`, `by_type` and `by_status`. `missing` counts `submitted`/`approved`/`rejected`/`failed`/`cancelled` tasks without reported items, including legacy tasks created before schema v6.
 
-A task is `blocked: true` when its last checkpoint is `blocked`, or when it is `pending` with an error (for example after a retryable failure). Blocked tasks stay claimable but are visible as abnormal in status and queue summaries.
+A task is `blocked: true` when its last checkpoint is `blocked`, or when it is `pending` with an error (for example after a retryable failure). Blocked tasks stay visible but a generic `accio_claim_task` skips them; pass `task_id` to retry explicitly.
 
 `wait_seconds` (0–110) long-polls until `updated_at` changes. Use it instead of a busy loop.
 
@@ -266,7 +273,9 @@ Required: `task_id`, `verdict` (`approved` | `rejected`), `reviewer`. Optional: 
 
 Requires status `submitted`. Rejects self-review. `comment`, at least one `issues` item and at least one `remediation` action are required for `rejected`; otherwise `REVIEW_REMEDIATION_REQUIRED`.
 
-Review phase defaults: `phase=draft` → `draft`; publish tasks → `post_publish`; other tasks → `final`. Draft tasks accept `draft`/`pre_publish`; publish tasks accept only `post_publish`; other tasks accept `final`/`post_publish`. A publish task without stored publication evidence cannot be reviewed (`PUBLICATION_EVIDENCE_REQUIRED`). Sets `review_status`, `reviewer`, `review_comment`, `review_checklist`, structured review fields, `review_phase`, `reviewed_at`, `finished_at` and appends the verdict event.
+Review phase defaults: `phase=draft` → `draft`; publish tasks → `post_publish`; other tasks → `final`. Draft tasks accept `draft`/`pre_publish`; publish tasks accept only `post_publish`; other tasks accept `final`/`post_publish`. A publish task without stored publication evidence cannot be reviewed (`PUBLICATION_EVIDENCE_REQUIRED`).
+
+Publish tasks also require execution provenance: no provenance returns `PROVENANCE_REQUIRED`; `external_cli` requires a recorded external action; `opencode_fallback` requires an authorized/completed fallback. If `metadata.require_evidence=true`, at least one attached evidence item is required (`EVIDENCE_REQUIRED`). Sets `review_status`, `reviewer`, `review_comment`, `review_checklist`, structured review fields, `review_phase`, `reviewed_at`, `finished_at` and appends the verdict event.
 
 ### `accio_review_failure`
 
@@ -301,6 +310,43 @@ Records `last_checkpoint`, `last_checkpoint_status`, `last_checkpoint_at` and a 
 event. `blocked` sets `blocked_reason` and exposes the task as blocked in status/queue views;
 `passed` clears it. Checkpoints describe execution gates (for example JACC completeness or
 platform category checks) and do not replace final review.
+
+### `accio_record_external_action`
+
+Required: `task_id`, `tool`, `summary`. Optional: `actor` (default `opencode`), `channel`
+(`bridge` | `cli` | `cdp` | `ui` | `mcp` | `other`), `fallback_id`, `started_at`,
+`finished_at`, `evidence`, `details`.
+
+Audits work that ran outside the Accio worker path. Appends to `task.external_actions`, sets
+`execution_provenance` to `external_cli` (or `opencode_fallback` when `fallback_id` is set) and
+`execution_channel`, and appends an `external_action` event. Task status is unchanged.
+
+### `accio_attach_evidence`
+
+Required: `task_id`, `evidence` (1–100 strings or objects). Optional: `actor` (default
+`opencode`), `kind` (`screenshot` | `readback` | `artifact` | `other`), `summary`.
+
+Attaches review evidence without changing task status. Evidence strings are redacted;
+objects may contain `path`, `url`, `description`, `sha256`, `mime_type`, `bytes`, `captured_at`
+and `readback`. Appends an `evidence_attached` event. Capture screenshots with the existing
+`browse` / `browser` MCP tools first.
+
+### `accio_capabilities`
+
+Optional: `include_installed` (default true), `limit` (1–500, default 200).
+
+Read-only catalog. Returns the bridge tool list and, when enabled, installed Accio skills,
+plugins and agents found under `ACCIO_BRIDGE_ACCIO_HOME` (default `~/.accio/accounts`). It
+never invokes a tool and never returns credentials.
+
+### `accio_read_session`
+
+Required: `conversation_id`. Optional: `account_id`, `limit` (1–200, default 50), `offset`.
+
+Read-only reader for an Accio conversation JSONL file under
+`<ACCIO_BRIDGE_ACCIO_HOME>/<account>/conversations/dm/<conversation_id>*.jsonl`. Returns
+paginated messages with role, status, sanitized text and timestamp. It never sends messages or
+modifies the conversation. Missing files return `SESSION_NOT_FOUND`.
 
 ### `accio_request_fallback`
 
@@ -371,7 +417,7 @@ Returns version, absolute database path, file size, counts, process id, Node ver
 
 ## Event types
 
-`created`, `claimed`, `progress`, `execution_reported`, `checkpoint`, `submitted`, `approved`, `rejected`, `failure_review`, `failed`, `retry_scheduled`, `cancelled`, `lease_expired`, `late_result`, `fallback_authorized`, `fallback_completed`, `governance_lesson`, `publication_verified`, `publication_verification_rejected`, `automation_created`, `automation_partial`, `automation_failed`.
+`created`, `claimed`, `progress`, `execution_reported`, `external_action`, `evidence_attached`, `checkpoint`, `submitted`, `approved`, `rejected`, `failure_review`, `failed`, `retry_scheduled`, `cancelled`, `lease_expired`, `late_result`, `fallback_authorized`, `fallback_completed`, `governance_lesson`, `publication_verified`, `publication_verification_rejected`, `automation_created`, `automation_partial`, `automation_failed`.
 
 Events are returned oldest first and include `id`, `task_id`, `type`, `actor`, `message`, `data` and `at`.
 
@@ -417,7 +463,11 @@ CREATE TABLE tasks (
   reviewed_at         INTEGER,
   finished_at         INTEGER,
   due_at              INTEGER,
-  execution_json      TEXT
+  execution_json      TEXT,
+  execution_provenance TEXT,
+  execution_channel   TEXT,
+  external_actions_json TEXT,
+  evidence_json       TEXT
 );
 
 CREATE UNIQUE INDEX idx_tasks_idempotency
@@ -439,11 +489,11 @@ CREATE TABLE events (
 CREATE INDEX idx_events_task ON events(task_id, id);
 ```
 
-Additional columns track delivery (`delivery_kind`, `delivery_policy`, `delivery_metadata`, `late_delivery_metadata`), structured review (`review_issues`, `review_evidence`, `review_remediation`, `review_quality`), the fallback gate (`fallback_status`, `fallback_id`, reason/attempts/evidence, result and completion evidence), publication (`phase`, `publish_required`, `publication_json`, `verification_json`, `reconciliation_json`) and execution reports (`execution_json`). Schema version 4 also adds `automation_creations` for recurring automation audit records. See `src/db.js` for the full DDL.
+Additional columns track delivery (`delivery_kind`, `delivery_policy`, `delivery_metadata`, `late_delivery_metadata`), structured review (`review_issues`, `review_evidence`, `review_remediation`, `review_quality`), the fallback gate (`fallback_status`, `fallback_id`, reason/attempts/evidence, result and completion evidence), publication (`phase`, `publish_required`, `publication_json`, `verification_json`, `reconciliation_json`), execution reports (`execution_json`) and execution provenance/evidence (`execution_provenance`, `execution_channel`, `external_actions_json`, `evidence_json`). Schema version 4 also adds `automation_creations` for recurring automation audit records. See `src/db.js` for the full DDL.
 
-Schema version is stored in `PRAGMA user_version` (currently `6`). Migrations from v1–v5 are
-additive and idempotent; existing fields such as `blocked_reason`, `phase` and
-`verification_json` are preserved.
+Schema version is stored in `PRAGMA user_version` (currently `7`). Migrations from v1–v6 are
+additive and idempotent; existing fields such as `blocked_reason`, `phase`,
+`verification_json` and `execution_json` are preserved.
 
 ## Environment variables
 
@@ -455,6 +505,7 @@ additive and idempotent; existing fields such as `blocked_reason`, `phase` and
 | `ACCIO_BRIDGE_MAX_RESULT_BYTES` | `8388608` | Result/brief payload limit. |
 | `ACCIO_BRIDGE_ALLOW_SELF_REVIEW` | unset | `1` disables the self-review guard. |
 | `ACCIO_BRIDGE_GOVERNANCE_DIR` | `<repo>/governance` | Directory for lessons/constraints/regression checks. |
+| `ACCIO_BRIDGE_ACCIO_HOME` | `~/.accio/accounts` | Read-only root for capability catalog and conversation JSONL reading. |
 | `ACCIO_BRIDGE_AUTOMATION_ADAPTER_URL` | unset | HTTP adapter for scheduled task/heartbeat/skill/plugin creation. |
 | `ACCIO_BRIDGE_AUTOMATION_ADAPTER_TOKEN` | unset | Optional bearer token for the adapter. |
 | `ACCIO_BRIDGE_AUTOMATION_ADAPTER_TIMEOUT_MS` | `30000` | Adapter timeout. |

@@ -291,7 +291,7 @@ test('old tasks without execution data remain readable and count as missing', ()
 
     const migrated = new BridgeStore(dbPath);
     const version = migrated.db.prepare('PRAGMA user_version').get().user_version;
-    assert.equal(version, 6);
+    assert.equal(version, 7);
     const columns = migrated.db
       .prepare('PRAGMA table_info(tasks)')
       .all()

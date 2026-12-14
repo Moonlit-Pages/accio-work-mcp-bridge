@@ -5,6 +5,32 @@ All notable changes to this project are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.3.0] - 2026-12-14
+
+### Added
+
+- Execution provenance and external action audit: `accio_record_external_action` records
+  work performed outside the Accio worker path, with actor, channel, tool, time, evidence and
+  an optional fallback id. Publish reviews require provenance (`PROVENANCE_REQUIRED`).
+- `accio_attach_evidence` attaches screenshots, readbacks and artifacts to a task without
+  changing status. Publish tasks with `metadata.require_evidence=true` require evidence
+  (`EVIDENCE_REQUIRED`).
+- `accio_capabilities` read-only catalog: bridge tools plus installed Accio skills, plugins
+  and agents.
+- `accio_read_session` read-only, paginated, redacted conversation JSONL reader.
+- Blocked checkpoint tasks are skipped by generic claims; explicit `task_id` retry is still
+  possible.
+- Tests for provenance gates, external actions, evidence attachment, blocked claims,
+  capability catalog and session reading.
+
+### Changed
+
+- Schema version 7 adds `execution_provenance`, `execution_channel`,
+  `external_actions_json` and `evidence_json`; migration is additive and idempotent.
+- Tool count is 28.
+- `accio_claim_task` records `worker` provenance and skips checkpoint-blocked tasks.
+- `accio_record_fallback_result` records `opencode_fallback` provenance.
+
 ## [1.2.4] - 2026-12-13
 
 ### Fixed

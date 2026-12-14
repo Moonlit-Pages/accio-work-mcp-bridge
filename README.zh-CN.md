@@ -142,6 +142,22 @@ Worker 汇报本次任务实际使用的 tool、plugin、skill、MCP 和 CLI：
 - 未提交条目的成功任务也会得到显式报告：`reported: false` 并带说明；旧任务可正常读取，
   并计入 `missing`。
 
+### 执行来源与证据
+
+- `accio_record_external_action` 记录 Accio worker 之外的执行：`actor`、`channel`
+  （`bridge` / `cli` / `cdp` / `ui` / `mcp` / `other`）、`tool`、`summary`、证据和可选
+  `fallback_id`；设置 `execution_provenance`，不改变任务状态。
+- 发布任务审核前必须有执行来源，否则返回 `PROVENANCE_REQUIRED`；外部 CLI 执行还需至少
+  一条 external action；OpenCode 兜底需要已授权/已完成的 fallback。
+- `accio_attach_evidence` 可附加截图、回读或其他证据，不改变任务状态。截图由现有
+  `browse` / `browser` MCP 采集后，把路径或 URL 附加到任务。
+- 发布任务若设置 `metadata.require_evidence: true`，没有证据时审核返回
+  `EVIDENCE_REQUIRED`。
+- `accio_capabilities` 为只读能力目录：列出桥接工具，以及本机安装的 Accio skills、
+  plugins、agents；`accio_read_session` 只读、分页、脱敏地读取会话 JSONL，不发送消息。
+- 最后检查点为 `blocked` 的 `pending` 任务，通用 `accio_claim_task` 会跳过；需要显式传
+  `task_id` 才能领取重试。
+
 ## 工具一览
 
 原始设计的 8 个核心工具：
@@ -166,6 +182,10 @@ Worker 汇报本次任务实际使用的 tool、plugin、skill、MCP 和 CLI：
 | `accio_record_publication_verification` | OpenCode / Codex | 发布任务审核后记录独立线上回读；验证被驳回时要求人工对账。 |
 | `accio_report_checkpoint` | Accio Work | 记录过程检查点（`passed`/`blocked`），例如 JACC 发布前完整性闸门；阻塞任务会在状态和队列中显式可见。 |
 | `accio_report_execution` | Accio Work | 追加实际执行条目（tool/plugin/skill/mcp/cli/other），含时间、状态和脱敏后的参数摘要。 |
+| `accio_record_external_action` | OpenCode / Codex | 审计 worker 之外的执行（CLI/CDP/UI/MCP），记录 actor、工具、通道、证据和可选 fallback id。 |
+| `accio_attach_evidence` | OpenCode / Codex | 给任务附加截图、回读或产物证据，不改变任务状态。 |
+| `accio_capabilities` | OpenCode / Codex | 只读目录：桥接工具 + 本机 Accio skills/plugins/agents。 |
+| `accio_read_session` | OpenCode / Codex | 只读、分页、脱敏读取会话 JSONL。 |
 | `accio_submit_late_result` | Accio Work / OpenCode | 在已取消/失败任务上补录业务结果，不重开任务；支持原 token 或带审计的手工对账。 |
 | `accio_request_fallback` | OpenCode | 仅在拒绝/失败交付、已尝试整改且有证据后，授权 OpenCode 兜底。 |
 | `accio_record_fallback_result` | OpenCode | 记录已授权的兜底结果并交回 Accio；不改变原任务状态。 |
@@ -263,7 +283,7 @@ node src/cli.js experts sync # 同步当前 Accio 空间已安装专家
    ACCIO_BRIDGE_HOME=C:\Users\you\.accio-work-bridge
    ```
 
-6. 保存并执行连接测试，应显示 **24 个工具**。
+6. 保存并执行连接测试，应显示 **28 个工具**。
 
 **方式 B：本地 Gateway 脚本（尽力而为）**
 

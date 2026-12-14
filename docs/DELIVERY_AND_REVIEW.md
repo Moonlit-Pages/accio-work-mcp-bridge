@@ -1,8 +1,8 @@
 # Delivery, review, fallback and governance
 
 This document covers the delivery/review extensions from 1.2.1, the two-phase publication
-lifecycle added in 1.2.2, and execution reports added in 1.2.3. Existing tools are unchanged;
-the new tools are additive (24 tools total).
+lifecycle added in 1.2.2, execution reports added in 1.2.3, and provenance/evidence gates
+added in 1.3.0. Existing tools are unchanged; the new tools are additive (28 tools total).
 
 ## Delivery policy
 
@@ -256,6 +256,32 @@ Rules:
 
 OpenCode should read the report before approving: unexpected or failed items are review
 evidence, and repeated failed tool/skill items are candidates for optimization.
+
+## Provenance and evidence
+
+The bridge must be able to explain who executed a task and what evidence supports the review.
+
+- `accio_record_external_action` records work performed outside the Accio worker path (CLI,
+  CDP, UI, MCP or other). It stores actor, channel, tool, time, evidence and an optional
+  `fallback_id`, sets `execution_provenance`, and appends an `external_action` event. It does
+  not change task status.
+- Publish tasks require provenance before review. A publish task with no provenance returns
+  `PROVENANCE_REQUIRED`; `external_cli` work needs at least one external action;
+  `opencode_fallback` work needs an authorized/completed fallback.
+- `accio_attach_evidence` attaches screenshots, readbacks or other review evidence without
+  changing task status. Capture screenshots with the existing `browse` / `browser` MCP tools,
+  then attach their paths or URLs.
+- Publish tasks with `metadata.require_evidence: true` cannot be approved until at least one
+  evidence item is attached (`EVIDENCE_REQUIRED`). This is the recommended setting for product
+  publish tasks.
+- `accio_capabilities` lists bridge tools and installed Accio skills/plugins/agents read-only.
+  `accio_read_session` reads a conversation JSONL file read-only, paginated and redacted.
+- A `pending` task whose last checkpoint is `blocked` is skipped by a generic
+  `accio_claim_task`; pass `task_id` to retry it explicitly.
+
+This closes the operational gap where OpenCode could publish through a local Accio CLI without
+an authorized fallback or an audit record. A direct CLI action must now be recorded with
+`accio_record_external_action`; publish review rejects an external task without it.
 
 ## Fallback gate
 

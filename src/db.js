@@ -18,10 +18,12 @@ import { BridgeError, fail, isSqliteBusy } from './errors.js';
 import {
   composeExecutionReport,
   MAX_EXECUTION_ITEMS_PER_CALL,
+  sanitizeParams,
+  sanitizeText,
   summarizeExecutionItems
 } from './execution-report.js';
 
-const SCHEMA_VERSION = 6;
+const SCHEMA_VERSION = 7;
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS tasks (
@@ -95,6 +97,10 @@ CREATE TABLE IF NOT EXISTS tasks (
   verification_json   TEXT,
   reconciliation_json TEXT,
   execution_json      TEXT,
+  execution_provenance TEXT,
+  execution_channel   TEXT,
+  external_actions_json TEXT,
+  evidence_json       TEXT,
   review_phase        TEXT,
   last_checkpoint     TEXT,
   last_checkpoint_status TEXT,
@@ -156,6 +162,41 @@ function sleepSync(ms) {
 
 function nullable(value) {
   return value === undefined ? null : value;
+}
+
+function normalizeEvidenceItems(items) {
+  if (!Array.isArray(items)) return [];
+  return items.slice(0, 100).map((item, index) => {
+    if (typeof item === 'string') {
+      return { kind: 'other', type: 'other', value: sanitizeText(item, 2000).value };
+    }
+    if (!item || typeof item !== 'object' || Array.isArray(item)) {
+      fail('INVALID_ARGUMENT', `evidence item ${index} must be a string or object`);
+    }
+    const output = {};
+    for (const key of [
+      'id',
+      'type',
+      'kind',
+      'path',
+      'url',
+      'description',
+      'sha256',
+      'mime_type',
+      'tool',
+      'summary'
+    ]) {
+      if (item[key] !== undefined && item[key] !== null) {
+        output[key] = typeof item[key] === 'string' ? sanitizeText(item[key], 2000).value : item[key];
+      }
+    }
+    if (item.readback !== undefined) output.readback = sanitizeParams(item.readback).value;
+    if (item.details !== undefined) output.details = sanitizeParams(item.details).value;
+    if (Number.isFinite(Number(item.bytes))) output.bytes = Number(item.bytes);
+    if (item.captured_at) output.captured_at = String(item.captured_at);
+    output.kind = output.kind ?? output.type ?? 'other';
+    return output;
+  });
 }
 
 function claimTokenHash(token) {
@@ -234,6 +275,10 @@ function publicTask(row, options = {}) {
     verification: parseJson(row.verification_json, null),
     reconciliation: parseJson(row.reconciliation_json, null),
     execution_report: executionReport,
+    execution_provenance: row.execution_provenance ?? null,
+    execution_channel: row.execution_channel ?? null,
+    external_actions: parseJson(row.external_actions_json, []),
+    evidence: parseJson(row.evidence_json, []),
     late_result:
       row.late_submitted_at === null || row.late_submitted_at === undefined
         ? null
@@ -313,6 +358,9 @@ function briefTask(row) {
     phase: row.phase ?? 'single',
     publish_required: Boolean(row.publish_required),
     execution_reported: Boolean(executionReport?.reported),
+    execution_provenance: row.execution_provenance ?? null,
+    evidence_count: parseJson(row.evidence_json, []).length,
+    external_action_count: parseJson(row.external_actions_json, []).length,
     blocked: Boolean(
       (row.blocked_reason &&
         ['claimed', 'running', 'pending'].includes(row.status)) ||
@@ -438,6 +486,10 @@ export class BridgeStore {
       ['verification_json', 'TEXT'],
       ['reconciliation_json', 'TEXT'],
       ['execution_json', 'TEXT'],
+      ['execution_provenance', 'TEXT'],
+      ['execution_channel', 'TEXT'],
+      ['external_actions_json', 'TEXT'],
+      ['evidence_json', 'TEXT'],
       ['review_phase', 'TEXT'],
       ['last_checkpoint', 'TEXT'],
       ['last_checkpoint_status', 'TEXT'],
@@ -736,6 +788,7 @@ export class BridgeStore {
           .prepare(
             `SELECT * FROM tasks
              WHERE status = 'pending'
+               AND COALESCE(last_checkpoint_status, '') <> 'blocked'
              ORDER BY priority DESC, created_at ASC
              LIMIT 1`
           )
@@ -751,7 +804,10 @@ export class BridgeStore {
         .prepare(
           `UPDATE tasks
            SET status = 'claimed', claimed_by = ?, claim_token = ?, lease_expires_at = ?,
-               claimed_at = ?, attempts = attempts + 1, updated_at = ?
+               claimed_at = ?, attempts = attempts + 1,
+               execution_provenance = COALESCE(execution_provenance, 'worker'),
+               execution_channel = COALESCE(execution_channel, 'bridge'),
+               updated_at = ?
            WHERE id = ? AND status = 'pending'`
         )
         .run(worker, token, leaseExpiresAt, now, now, row.id);
@@ -898,6 +954,8 @@ export class BridgeStore {
            SET status = 'submitted', review_status = 'pending', result_summary = ?,
                result = ?, artifacts = ?, delivery_metadata = ?, publication_json = ?,
                execution_json = ?, error = NULL, progress_percent = 100,
+               execution_provenance = COALESCE(execution_provenance, 'worker'),
+               execution_channel = COALESCE(execution_channel, 'bridge'),
                progress_message = ?, submitted_at = ?,
                updated_at = ?, claim_token = NULL, lease_expires_at = NULL
            WHERE id = ?`
@@ -1255,6 +1313,44 @@ export class BridgeStore {
           { task_id: row.id, phase: row.phase ?? 'single' }
         );
       }
+      if (row.publish_required || row.phase === 'publish') {
+        const externalActions = parseJson(row.external_actions_json, []);
+        const metadata = parseJson(row.metadata, {});
+        if (!row.execution_provenance) {
+          fail(
+            'PROVENANCE_REQUIRED',
+            'A publish task must record who executed it before review.',
+            { task_id: row.id }
+          );
+        }
+        if (row.execution_provenance === 'external_cli' && externalActions.length === 0) {
+          fail(
+            'PROVENANCE_REQUIRED',
+            'External CLI execution requires at least one recorded external action.',
+            { task_id: row.id, provenance: row.execution_provenance }
+          );
+        }
+        if (
+          row.execution_provenance === 'opencode_fallback' &&
+          !['authorized', 'completed'].includes(row.fallback_status ?? 'none')
+        ) {
+          fail(
+            'PROVENANCE_REQUIRED',
+            'OpenCode fallback execution requires an authorized fallback record.',
+            { task_id: row.id, fallback_status: row.fallback_status ?? 'none' }
+          );
+        }
+        if (
+          metadata.require_evidence === true &&
+          parseJson(row.evidence_json, []).length === 0
+        ) {
+          fail(
+            'EVIDENCE_REQUIRED',
+            'This publish task requires attached review evidence before approval.',
+            { task_id: row.id }
+          );
+        }
+      }
       const reviewPhase =
         input.review_phase ??
         (row.phase === 'draft'
@@ -1467,6 +1563,8 @@ export class BridgeStore {
            SET fallback_status = 'completed', fallback_result_summary = ?, fallback_result = ?,
                fallback_artifacts = ?, fallback_completion_evidence = ?,
                fallback_publication_json = ?,
+               execution_provenance = 'opencode_fallback',
+               execution_channel = 'bridge',
                fallback_completed_at = ?, fallback_completed_by = ?, updated_at = ?
            WHERE id = ?`
         )
@@ -1830,6 +1928,101 @@ export class BridgeStore {
         blocked: status === 'blocked',
         at: toIso(now)
       };
+    });
+  }
+
+  recordExternalAction(input) {
+    const now = nowMs();
+
+    return this.transaction(() => {
+      const row = this.getRaw(input.task_id);
+      if (!row) fail('TASK_NOT_FOUND', `Task '${input.task_id}' does not exist`);
+
+      const actor = String(input.actor ?? '').trim();
+      const tool = String(input.tool ?? '').trim();
+      const summary = String(input.summary ?? '').trim();
+      const channel = String(input.channel ?? 'other').trim().toLowerCase();
+      if (!actor) fail('INVALID_ARGUMENT', 'actor is required');
+      if (!tool) fail('INVALID_ARGUMENT', 'tool is required');
+      if (!summary) fail('INVALID_ARGUMENT', 'summary is required');
+      if (!['bridge', 'cli', 'cdp', 'ui', 'mcp', 'other'].includes(channel)) {
+        fail('INVALID_ARGUMENT', 'channel must be bridge, cli, cdp, ui, mcp or other');
+      }
+
+      const actions = parseJson(row.external_actions_json, []);
+      const action = {
+        id: `ext_${randomUUID().slice(0, 8)}`,
+        actor,
+        channel,
+        tool,
+        summary,
+        fallback_id: input.fallback_id ?? null,
+        started_at: input.started_at ?? null,
+        finished_at: input.finished_at ?? null,
+        evidence: normalizeEvidenceItems(input.evidence ?? []),
+        details: input.details ?? null,
+        recorded_at: toIso(now)
+      };
+      actions.push(action);
+      if (actions.length > 100) actions.splice(0, actions.length - 100);
+
+      const provenance = action.fallback_id ? 'opencode_fallback' : 'external_cli';
+      this.db
+        .prepare(
+          `UPDATE tasks
+           SET external_actions_json = ?, execution_provenance = ?,
+               execution_channel = ?, updated_at = ?
+           WHERE id = ?`
+        )
+        .run(JSON.stringify(actions), provenance, channel, now, row.id);
+
+      this.appendEvent(row.id, 'external_action', actor, summary, {
+        action_id: action.id,
+        channel,
+        tool,
+        fallback_id: action.fallback_id,
+        provenance
+      });
+
+      return { task: publicTask(this.getRaw(row.id)), action };
+    });
+  }
+
+  attachEvidence(input) {
+    const now = nowMs();
+
+    return this.transaction(() => {
+      const row = this.getRaw(input.task_id);
+      if (!row) fail('TASK_NOT_FOUND', `Task '${input.task_id}' does not exist`);
+
+      const actor = String(input.actor ?? 'opencode').trim() || 'opencode';
+      const items = normalizeEvidenceItems(input.evidence);
+      if (items.length === 0) {
+        fail('INVALID_ARGUMENT', 'evidence must contain at least one item');
+      }
+      const evidence = parseJson(row.evidence_json, []);
+      evidence.push(
+        ...items.map((item) => ({
+          ...item,
+          actor,
+          kind: input.kind ?? item.kind ?? 'other',
+          summary: input.summary ?? item.summary ?? null,
+          attached_at: toIso(now)
+        }))
+      );
+      if (evidence.length > 200) evidence.splice(0, evidence.length - 200);
+
+      this.db
+        .prepare('UPDATE tasks SET evidence_json = ?, updated_at = ? WHERE id = ?')
+        .run(JSON.stringify(evidence), now, row.id);
+
+      this.appendEvent(row.id, 'evidence_attached', actor, input.summary ?? 'Evidence attached', {
+        count: items.length,
+        total: evidence.length,
+        kind: input.kind ?? null
+      });
+
+      return { task: publicTask(this.getRaw(row.id)), attached: items.length };
     });
   }
 

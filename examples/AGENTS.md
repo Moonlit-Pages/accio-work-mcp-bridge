@@ -77,6 +77,19 @@ Never review a task claimed by the same identity.
   plugins and skills are review evidence; recurring failures are candidates for a
   governance lesson or an optimization suggestion.
 
+## Provenance and evidence
+
+- Never execute a bridge task outside the worker path without recording it. If you use a
+  local CLI, CDP or UI action, call `accio_record_external_action` with actor, channel, tool,
+  summary and evidence. Publish tasks without provenance are rejected.
+- Capture screenshots with the existing `browse` / `browser` MCP tools, then attach them with
+  `accio_attach_evidence` before review. For product publish tasks, set
+  `metadata.require_evidence: true` so approval fails until evidence exists.
+- Use `accio_capabilities` for a read-only catalog and `accio_read_session` for a read-only,
+  redacted conversation transcript. Never use them to send messages or invoke tools.
+- A `pending` task whose last checkpoint is `blocked` is not claimable by a generic worker run;
+  retry it explicitly with `task_id` only after the blocking condition is resolved.
+
 ## Fallback gate
 
 Accio is the default executor. OpenCode may complete a task only after

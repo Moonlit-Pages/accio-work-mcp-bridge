@@ -33,6 +33,7 @@ import {
 } from './experts.js';
 import { findTeam, loadTeamRegistry, publicTeam, resolveTeams } from './teams.js';
 import { routeTask } from './router.js';
+import { listInstalledAccioCapabilities, readAccioSession } from './accio-catalog.js';
 
 const MAX_RESULT_BYTES = (() => {
   const configured = Number(process.env.ACCIO_BRIDGE_MAX_RESULT_BYTES);
@@ -809,7 +810,7 @@ export function buildTools(store) {
     name: 'accio_get_status',
     title: 'Get task status',
     description:
-      'Read task state. With task_id: returns one task with progress, lease, blocked state, review state and its execution_report (actual tool/plugin/skill/mcp/cli items). Without task_id: returns queue counts, active workers, blocked count, execution_reports summary, pending tasks and tasks awaiting review. wait_seconds long-polls until the task changes.',
+      'Read task state. With task_id: returns one task with progress, lease, blocked state, execution provenance, external actions, evidence, review state and its execution_report (actual tool/plugin/skill/mcp/cli items). Without task_id: returns queue counts, active workers, blocked count, execution_reports summary, pending tasks and tasks awaiting review. wait_seconds long-polls until the task changes.',
     annotations: {
       title: 'Get task status',
       readOnlyHint: true,
@@ -1880,6 +1881,184 @@ export function buildTools(store) {
         message: readOptionalString(input, 'message', 4000),
         evidence: readArray(input, 'evidence'),
         details: readObject(input, 'details')
+      });
+      return publicSummary(result);
+    }
+  });
+
+  tools.push({
+    name: 'accio_record_external_action',
+    title: 'Record an external action',
+    description:
+      'Audit an action performed outside the Accio worker path (for example an OpenCode CLI or CDP action). Records actor, channel, tool, time, evidence and an optional fallback_id; task status is unchanged. Publish reviews require provenance and external actions when applicable.',
+    annotations: {
+      title: 'Record an external action',
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: false,
+      openWorldHint: false
+    },
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        task_id: { type: 'string' },
+        actor: { type: 'string', default: 'opencode' },
+        channel: {
+          type: 'string',
+          enum: ['bridge', 'cli', 'cdp', 'ui', 'mcp', 'other'],
+          default: 'cli'
+        },
+        tool: { type: 'string' },
+        summary: { type: 'string' },
+        fallback_id: { type: 'string' },
+        started_at: { type: 'string' },
+        finished_at: { type: 'string' },
+        evidence: {
+          type: 'array',
+          items: { anyOf: [{ type: 'string' }, { type: 'object' }] }
+        },
+        details: { type: 'object' }
+      },
+      required: ['task_id', 'tool', 'summary']
+    },
+    handler(args) {
+      const input = asArgs(args);
+      const result = store.recordExternalAction({
+        task_id: readString(input, 'task_id', { required: true }),
+        actor: readOptionalString(input, 'actor') ?? 'opencode',
+        channel: readOptionalString(input, 'channel') ?? 'cli',
+        tool: readString(input, 'tool', { required: true }),
+        summary: readString(input, 'summary', { required: true, maxLength: 4000 }),
+        fallback_id: readOptionalString(input, 'fallback_id'),
+        started_at: readOptionalString(input, 'started_at'),
+        finished_at: readOptionalString(input, 'finished_at'),
+        evidence: readArray(input, 'evidence'),
+        details: readObject(input, 'details')
+      });
+      return publicSummary(result);
+    }
+  });
+
+  tools.push({
+    name: 'accio_attach_evidence',
+    title: 'Attach review evidence',
+    description:
+      'Attach screenshots, readbacks or other review evidence to a task without changing its status. Use the browse/browser MCP tools to capture screenshots, then attach their paths or URLs here before review.',
+    annotations: {
+      title: 'Attach review evidence',
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: false,
+      openWorldHint: false
+    },
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        task_id: { type: 'string' },
+        actor: { type: 'string', default: 'opencode' },
+        kind: {
+          type: 'string',
+          enum: ['screenshot', 'readback', 'artifact', 'other'],
+          default: 'other'
+        },
+        summary: { type: 'string' },
+        evidence: {
+          type: 'array',
+          minItems: 1,
+          maxItems: 100,
+          items: { anyOf: [{ type: 'string' }, { type: 'object' }] }
+        }
+      },
+      required: ['task_id', 'evidence']
+    },
+    handler(args) {
+      const input = asArgs(args);
+      const result = store.attachEvidence({
+        task_id: readString(input, 'task_id', { required: true }),
+        actor: readOptionalString(input, 'actor') ?? 'opencode',
+        kind: readOptionalString(input, 'kind') ?? 'other',
+        summary: readOptionalString(input, 'summary', 4000),
+        evidence: readArray(input, 'evidence')
+      });
+      return publicSummary(result);
+    }
+  });
+
+  tools.push({
+    name: 'accio_capabilities',
+    title: 'List bridge and Accio capabilities',
+    description:
+      'Read-only capability catalog: the bridge tool list plus installed Accio skills, plugins and agents found on this machine. Never invokes a tool or reads credentials.',
+    annotations: {
+      title: 'List bridge and Accio capabilities',
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false
+    },
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        include_installed: { type: 'boolean', default: true },
+        limit: { type: 'integer', minimum: 1, maximum: 500, default: 200 }
+      }
+    },
+    handler(args) {
+      const input = asArgs(args);
+      const includeInstalled = input.include_installed !== false;
+      const limit = readInteger(input, 'limit', { min: 1, max: 500, default: 200 });
+      return publicSummary({
+        bridge: {
+          name: SERVER_NAME,
+          version: VERSION,
+          tool_count: tools.length,
+          tools: tools.map((tool) => ({
+            name: tool.name,
+            title: tool.title,
+            description: tool.description,
+            read_only: Boolean(tool.annotations?.readOnlyHint)
+          }))
+        },
+        accio: includeInstalled
+          ? listInstalledAccioCapabilities({ limit })
+          : { detected: false, skipped: true }
+      });
+    }
+  });
+
+  tools.push({
+    name: 'accio_read_session',
+    title: 'Read an Accio conversation',
+    description:
+      'Read-only, paginated and redacted messages from an Accio conversation JSONL file. Use it to audit the agent dialogue; it never sends messages or modifies the conversation.',
+    annotations: {
+      title: 'Read an Accio conversation',
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false
+    },
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        conversation_id: { type: 'string' },
+        account_id: { type: 'string' },
+        limit: { type: 'integer', minimum: 1, maximum: 200, default: 50 },
+        offset: { type: 'integer', minimum: 0, default: 0 }
+      },
+      required: ['conversation_id']
+    },
+    handler(args) {
+      const input = asArgs(args);
+      const result = readAccioSession({
+        conversation_id: readString(input, 'conversation_id', { required: true }),
+        account_id: readOptionalString(input, 'account_id'),
+        limit: readInteger(input, 'limit', { min: 1, max: 200, default: 50 }),
+        offset: readInteger(input, 'offset', { min: 0, default: 0 })
       });
       return publicSummary(result);
     }
